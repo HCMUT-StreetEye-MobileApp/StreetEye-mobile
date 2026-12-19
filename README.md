@@ -1,17 +1,19 @@
-# streeteye_test
+# StreetEye Mobile (Android)
 
-A new Flutter project.
+Flutter mobile client for **StreetEye** — a motorbike navigation assistant with landmark-based turn cues, directional hazard audio alerts, and crowdsourced road hazard reporting.
 
-## Getting Started
+- **Target Platform:** Android 13 (API 33)
+- **Framework:** Flutter (Dart)
+- **Backend API:** Node.js / Express / TypeScript / PostgreSQL (Supabase), deployed on Render (`streeteye-api`)
 
-This project is a starting point for a Flutter application.
+---
 
-A few resources to get you started if this is your first Flutter project:
+## Prerequisites
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+- [Flutter SDK](https://docs.flutter.dev/get-started/install) (3.x+)
+- Android Studio with **Android 13 (API 33 / Tiramisu)** SDK & Command-line Tools
+- A physical Android device (with USB Debugging enabled) or an Android 13 Emulator
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Verify your environment before building:
+```bash
+flutter doctor
