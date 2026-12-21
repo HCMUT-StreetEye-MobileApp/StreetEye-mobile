@@ -68,4 +68,39 @@ void main() {
       throwsA(isA<TimeoutException>()),
     );
   });
+
+  test('Sends a contribution byte for byte, signed in', () async {
+    late http.Request sent;
+    const body = '{"client_event_id":"e1","position":{"latitude":10.88}}';
+    final response = await api((request) async {
+      sent = request;
+      return http.Response('{"report_id":"r1"}', 201);
+    }).postContribution('/api/v1/reports', body, 'token-a');
+
+    expect(sent.url.toString(), 'https://api.test/api/v1/reports');
+    expect(sent.headers['authorization'], 'Bearer token-a');
+    expect(sent.headers['content-type'], startsWith('application/json'));
+    expect(sent.body, body);
+    expect(response.accepted, isTrue);
+    expect(response.replayed, isFalse);
+  });
+
+  test('Reads replays, error codes and Retry-After from the answer', () async {
+    Future<ContributionResponse> answer(http.Response r) =>
+        api((_) async => r).postContribution('/api/v1/reports', '{}', 't');
+
+    final replay = await answer(http.Response('{}', 200, headers: {'idempotency-replayed': 'true'}));
+    expect((replay.accepted, replay.replayed), (true, true));
+
+    final refused = await answer(json({
+      'error': {'code': 'OUTSIDE_PILOT', 'message': 'Outside the configured region.', 'requestId': 'x'},
+    }, 422));
+    expect((refused.accepted, refused.canRetry, refused.errorCode), (false, false, 'OUTSIDE_PILOT'));
+
+    final busy = await answer(http.Response('', 429, headers: {'retry-after': '30'}));
+    expect((busy.canRetry, busy.retryAfter, busy.errorCode), (true, const Duration(seconds: 30), null));
+
+    final down = await answer(http.Response('<html>Bad gateway</html>', 502));
+    expect((down.canRetry, down.errorCode), (true, null));
+  });
 }

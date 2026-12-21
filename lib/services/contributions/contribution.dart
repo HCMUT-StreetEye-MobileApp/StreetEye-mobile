@@ -1,0 +1,228 @@
+import 'dart:convert';
+import 'dart:math';
+
+/// Hazard types the backend accepts.
+enum HazardType { pothole, flood, roadwork, unknown }
+
+/// Answer to "Vẫn còn / Đã hết" for a hazard the rider just passed.
+enum VerificationResult {
+  stillPresent('still_present'),
+  cleared('cleared');
+
+  const VerificationResult(this.apiValue);
+  final String apiValue;
+}
+
+final _random = Random.secure();
+
+/// Random UUID v4. It becomes the event's client_event_id, which the server
+/// uses to recognise a resend of the same contribution.
+String newEventId() {
+  final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-'
+      '${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+
+/// UTC time with exactly millisecond precision, as the API requires.
+/// DateTime.toIso8601String would add microseconds, which the server rejects.
+String isoMillis(DateTime time) =>
+    DateTime.fromMillisecondsSinceEpoch(time.millisecondsSinceEpoch, isUtc: true).toIso8601String();
+
+/// The API takes headings in [0, 360) or null.
+double? cleanHeading(double? heading) {
+  if (heading == null || !heading.isFinite || heading < 0) return null;
+  return heading % 360;
+}
+
+/// A strong bump picked up by the accelerometer, waiting for the rider to
+/// confirm or dismiss it after the trip. It never leaves the phone unconfirmed.
+class BumpCandidate {
+  const BumpCandidate({
+    required this.id,
+    required this.observedAt,
+    required this.latitude,
+    required this.longitude,
+    required this.accuracyM,
+    required this.headingDeg,
+    required this.speedKmh,
+    required this.peakG,
+  });
+
+  factory BumpCandidate.fromRow(Map<String, Object?> row) => BumpCandidate(
+        id: row['id'] as String,
+        observedAt: DateTime.fromMillisecondsSinceEpoch(row['observed_at'] as int, isUtc: true),
+        latitude: row['latitude'] as double,
+        longitude: row['longitude'] as double,
+        accuracyM: row['accuracy_m'] as double?,
+        headingDeg: row['heading_deg'] as double?,
+        speedKmh: row['speed_kmh'] as double?,
+        peakG: row['peak_accel_g'] as double,
+      );
+
+  /// Also the client_event_id once confirmed.
+  final String id;
+  final DateTime observedAt;
+  final double latitude;
+  final double longitude;
+  final double? accuracyM;
+  final double? headingDeg;
+  final double? speedKmh;
+
+  /// Peak vertical acceleration, gravity included.
+  final double peakG;
+
+  Map<String, Object?> toRow() => {
+        'id': id,
+        'observed_at': observedAt.millisecondsSinceEpoch,
+        'latitude': latitude,
+        'longitude': longitude,
+        'accuracy_m': accuracyM,
+        'heading_deg': headingDeg,
+        'speed_kmh': speedKmh,
+        'peak_accel_g': peakG,
+      };
+}
+
+enum OutboxStatus { queued, sent, rejected }
+
+/// A contribution waiting to be sent, or the record of how it ended.
+///
+/// [payload] is frozen when the item is created and sent byte for byte on
+/// every attempt: the server answers a resend with the first receipt only if
+/// nothing in it changed.
+class OutboxItem {
+  const OutboxItem({
+    required this.id,
+    required this.path,
+    required this.payload,
+    required this.createdAt,
+    this.status = OutboxStatus.queued,
+    this.owner,
+    this.attempts = 0,
+    this.result,
+  });
+
+  factory OutboxItem.fromRow(Map<String, Object?> row) => OutboxItem(
+        id: row['id'] as String,
+        path: row['path'] as String,
+        payload: row['payload'] as String,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int, isUtc: true),
+        status: OutboxStatus.values.byName(row['status'] as String),
+        owner: row['owner'] as String?,
+        attempts: row['attempts'] as int,
+        result: row['result'] as String?,
+      );
+
+  /// The client_event_id.
+  final String id;
+
+  /// API path, such as /api/v1/reports.
+  final String path;
+  final String payload;
+  final DateTime createdAt;
+  final OutboxStatus status;
+
+  /// User the item was first sent as. Resends must use the same account,
+  /// otherwise the server would store a second copy.
+  final String? owner;
+  final int attempts;
+
+  /// Receipt JSON when sent, error code when rejected.
+  final String? result;
+
+  bool get isVerification => path.endsWith('/verifications');
+
+  Map<String, Object?> toRow(DateTime now) => {
+        'id': id,
+        'path': path,
+        'payload': payload,
+        'created_at': createdAt.millisecondsSinceEpoch,
+        'status': status.name,
+        'owner': owner,
+        'attempts': attempts,
+        'updated_at': now.millisecondsSinceEpoch,
+        'result': result,
+      };
+}
+
+/// Builds outbox items whose payloads match the backend's request schemas.
+/// The schemas reject unknown fields, so nothing else may be added.
+abstract final class Contribution {
+  static const reportsPath = '/api/v1/reports';
+
+  /// A bump the rider confirmed after the trip.
+  static OutboxItem sensorReport(
+    BumpCandidate bump, {
+    required DateTime confirmedAt,
+    required String dataMode,
+    HazardType hazardType = HazardType.pothole,
+  }) {
+    final confirmed = confirmedAt.isBefore(bump.observedAt) ? bump.observedAt : confirmedAt;
+    return _item(bump.id, reportsPath, confirmed, {
+      'client_event_id': bump.id,
+      'data_mode': dataMode,
+      'source': 'sensor_confirmed',
+      'hazard_type': hazardType.name,
+      'position': {'longitude': bump.longitude, 'latitude': bump.latitude},
+      'observed_at': isoMillis(bump.observedAt),
+      'confirmed_at': isoMillis(confirmed),
+      'accuracy_m': bump.accuracyM,
+      'heading_deg': cleanHeading(bump.headingDeg),
+      'speed_kmh': bump.speedKmh,
+      'peak_accel_g': double.parse(bump.peakG.toStringAsFixed(2)),
+    });
+  }
+
+  /// 1-Tap Quick Flag. Leave [hazardType] null when the 4-second choice timed out.
+  static OutboxItem quickFlag({
+    required String dataMode,
+    required double latitude,
+    required double longitude,
+    required double? accuracyM,
+    required double? headingDeg,
+    required DateTime observedAt,
+    HazardType? hazardType,
+    String? id,
+  }) {
+    final eventId = id ?? newEventId();
+    return _item(eventId, reportsPath, observedAt, {
+      'client_event_id': eventId,
+      'data_mode': dataMode,
+      'source': 'manual',
+      'classification_method': hazardType == null ? 'timeout' : 'chosen',
+      'hazard_type': (hazardType ?? HazardType.unknown).name,
+      'position': {'longitude': longitude, 'latitude': latitude},
+      'observed_at': isoMillis(observedAt),
+      'accuracy_m': accuracyM,
+      'heading_deg': cleanHeading(headingDeg),
+    });
+  }
+
+  /// "Vẫn còn / Đã hết" for an existing hazard.
+  static OutboxItem verification({
+    required String hazardId,
+    required VerificationResult result,
+    required String dataMode,
+    required double latitude,
+    required double longitude,
+    required double? accuracyM,
+    required DateTime observedAt,
+    String? id,
+  }) {
+    final eventId = id ?? newEventId();
+    return _item(eventId, '/api/v1/hazards/${Uri.encodeComponent(hazardId)}/verifications', observedAt, {
+      'client_event_id': eventId,
+      'data_mode': dataMode,
+      'result': result.apiValue,
+      'position': {'longitude': longitude, 'latitude': latitude},
+      'observed_at': isoMillis(observedAt),
+      'accuracy_m': accuracyM,
+    });
+  }
+
+  static OutboxItem _item(String id, String path, DateTime createdAt, Map<String, Object?> body) =>
+      OutboxItem(id: id, path: path, payload: jsonEncode(body), createdAt: createdAt.toUtc());
+}
