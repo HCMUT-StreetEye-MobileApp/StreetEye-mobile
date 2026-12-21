@@ -1,13 +1,10 @@
-import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streeteye_test/services/offline/route_cache_store.dart';
 import 'package:streeteye_test/services/offline/route_snapshot.dart';
-import 'route_fixtures.dart';
+import '../../helpers/route_fixtures.dart';
+import '../../helpers/temp_database.dart';
 
 void main() {
-  sqfliteFfiInit();
-  late Directory dir;
   late String path;
   late RouteCacheStore store;
 
@@ -20,14 +17,9 @@ void main() {
       );
 
   setUp(() {
-    dir = Directory.systemTemp.createTempSync('streeteye_cache_test');
-    path = '${dir.path}/cache.db';
+    path = tempDatabasePath();
     store = open();
-  });
-
-  tearDown(() async {
-    await store.close();
-    dir.deleteSync(recursive: true);
+    addTearDown(() => store.close());
   });
 
   test('Empty cache loads as null', () async {

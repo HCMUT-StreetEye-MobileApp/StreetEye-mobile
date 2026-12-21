@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
-import 'route_fixtures.dart';
+import '../../helpers/route_fixtures.dart';
 
 void main() {
   StreetEyeApi api(MockClientHandler handler, {Duration timeout = const Duration(seconds: 60)}) =>

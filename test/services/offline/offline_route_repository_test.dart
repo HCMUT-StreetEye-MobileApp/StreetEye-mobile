@@ -6,7 +6,7 @@ import 'package:streeteye_test/services/offline/offline_route_repository.dart';
 import 'package:streeteye_test/services/offline/route_cache_store.dart';
 import 'package:streeteye_test/services/offline/route_snapshot.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
-import 'route_fixtures.dart';
+import '../../helpers/route_fixtures.dart';
 
 class FakeApi implements StreetEyeApi {
   final List<RouteRequest> calls = [];

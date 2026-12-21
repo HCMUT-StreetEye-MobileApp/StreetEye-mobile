@@ -1,8 +1,7 @@
-import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_store.dart';
+import '../../helpers/temp_database.dart';
 
 final now = DateTime.utc(2026, 12, 21, 2);
 
@@ -21,21 +20,15 @@ OutboxItem report(BumpCandidate b) =>
     Contribution.sensorReport(b, confirmedAt: now, dataMode: 'demo');
 
 void main() {
-  sqfliteFfiInit();
-  late Directory dir;
+  late String path;
   late ContributionStore store;
 
-  ContributionStore open() =>
-      ContributionStore(factory: databaseFactoryFfi, path: '${dir.path}/contributions.db');
+  ContributionStore open() => ContributionStore(factory: databaseFactoryFfi, path: path);
 
   setUp(() {
-    dir = Directory.systemTemp.createTempSync('streeteye_contrib_test');
+    path = tempDatabasePath();
     store = open();
-  });
-
-  tearDown(() async {
-    await store.close();
-    dir.deleteSync(recursive: true);
+    addTearDown(() => store.close());
   });
 
   test('Bumps survive the app being killed', () async {

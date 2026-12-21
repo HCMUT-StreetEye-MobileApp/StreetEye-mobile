@@ -1,14 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
 import 'package:streeteye_test/services/contributions/contribution_store.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
+import '../../helpers/temp_database.dart';
 
 final now = DateTime.utc(2026, 12, 21, 2);
 
@@ -85,8 +84,7 @@ BumpCandidate bump(String id, {double latitude = 10.88}) => BumpCandidate(
     );
 
 void main() {
-  sqfliteFfiInit();
-  late Directory dir;
+  late String path;
   late FakeServer server;
   late FakeSessions sessions;
   final repos = <ContributionRepository>[];
@@ -94,7 +92,7 @@ void main() {
   ContributionRepository open() {
     final repo = ContributionRepository(
       api: StreetEyeApi(client: MockClient(server.handle), baseUrl: 'https://api.test'),
-      store: ContributionStore(factory: databaseFactoryFfi, path: '${dir.path}/contributions.db'),
+      store: ContributionStore(factory: databaseFactoryFfi, path: path),
       sessions: sessions,
       now: () => now,
     );
@@ -103,18 +101,17 @@ void main() {
   }
 
   setUp(() {
-    dir = Directory.systemTemp.createTempSync('streeteye_repo_test');
+    path = tempDatabasePath();
     server = FakeServer();
     sessions = FakeSessions();
-  });
-
-  tearDown(() async {
-    for (final repo in repos) {
-      repo.dispose();
-    }
-    repos.clear();
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    dir.deleteSync(recursive: true);
+    addTearDown(() async {
+      for (final repo in repos) {
+        repo.dispose();
+      }
+      repos.clear();
+      // dispose() closes the store only after a send in progress ends.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
   });
 
   test('A confirmed bump is sent once and leaves the review list', () async {
