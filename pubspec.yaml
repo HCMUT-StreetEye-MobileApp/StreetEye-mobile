@@ -38,6 +38,9 @@ dependencies:
   material_ui: ^1.1.0
   sqflite: ^2.4.8              # Offline cache of the current route
   http: ^1.7.0                 # StreetEye API
+  flutter_map: ^8.1.1          # 2D Map SDK (OpenStreetMap / CartoDB, zero API key)
+  latlong2: ^0.9.1             # LatLng coordinates for flutter_map
+  wakelock_plus: ^1.2.8        # Keep screen awake safely during active navigation
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -67,6 +70,17 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/images/
+
+  fonts:
+    - family: BeVietnamPro
+      fonts:
+        - asset: assets/fonts/be-vietnam-pro-regular.ttf
+          weight: 400
+        - asset: assets/fonts/be-vietnam-pro-bold.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   # assets:

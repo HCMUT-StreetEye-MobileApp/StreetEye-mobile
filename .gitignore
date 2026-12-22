@@ -53,6 +53,7 @@ app.*.map.json
 # Environment variables & local secrets
 .env
 .env.*
+!.env.example
 
 # Android release signing keys (NEVER commit these)
 *.jks
