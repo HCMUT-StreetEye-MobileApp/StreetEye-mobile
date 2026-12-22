@@ -21,6 +21,7 @@ class AppButton extends StatelessWidget {
     this.variant = AppButtonVariant.primary,
     this.icon,
     this.loading = false,
+    this.height = AppSize.button,
   });
 
   final String label;
@@ -28,6 +29,9 @@ class AppButton extends StatelessWidget {
   final AppButtonVariant variant;
   final AppIcons? icon;
   final bool loading;
+
+  /// 56 by default. Cards use 44 for their inline actions.
+  final double height;
 
   static void _ignore() {}
 
@@ -66,8 +70,9 @@ class AppButton extends StatelessWidget {
         RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(AppRadius.md))),
       ),
       padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: AppSpace.s20)),
-      minimumSize: const WidgetStatePropertyAll(Size(AppSize.touchTarget, AppSize.button)),
-      fixedSize: const WidgetStatePropertyAll(Size.fromHeight(AppSize.button)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: WidgetStatePropertyAll(Size(AppSize.touchTarget, height)),
+      fixedSize: WidgetStatePropertyAll(Size.fromHeight(height)),
       textStyle: const WidgetStatePropertyAll(AppText.bodyStrong),
       iconSize: const WidgetStatePropertyAll(22),
     );
