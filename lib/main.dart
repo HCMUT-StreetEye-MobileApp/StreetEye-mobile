@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'services/auth/api_session.dart';
 import 'services/contributions/contribution.dart';
@@ -15,8 +15,9 @@ import 'services/radar/audio_radar_service.dart';
 import 'services/radar/location_service.dart';
 import 'services/sensors/bump_detector.dart';
 import 'services/sensors/bump_recorder.dart';
+import 'ui/theme/app_theme.dart';
 
-void main() => runApp(const MaterialApp(home: RadarDebugScreen()));
+void main() => runApp(MaterialApp(theme: buildAppTheme(), home: const RadarDebugScreen()));
 
 class RadarDebugScreen extends StatefulWidget {
   const RadarDebugScreen({super.key});
