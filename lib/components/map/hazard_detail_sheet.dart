@@ -8,15 +8,18 @@ class HazardDetailSheet extends StatelessWidget {
     super.key,
     required this.cluster,
     this.onZoomToCluster,
+    this.onHazardTap,
   });
 
   final HazardCluster cluster;
   final VoidCallback? onZoomToCluster;
+  final ValueChanged<EnrichedHazard>? onHazardTap;
 
   static Future<void> show(
     BuildContext context, {
     required HazardCluster cluster,
     VoidCallback? onZoomToCluster,
+    ValueChanged<EnrichedHazard>? onHazardTap,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -28,6 +31,7 @@ class HazardDetailSheet extends StatelessWidget {
       builder: (_) => HazardDetailSheet(
         cluster: cluster,
         onZoomToCluster: onZoomToCluster,
+        onHazardTap: onHazardTap,
       ),
     );
   }
@@ -47,6 +51,7 @@ class HazardDetailSheet extends StatelessWidget {
             ? _ClusterContent(
                 cluster: cluster,
                 onZoomToCluster: onZoomToCluster,
+                onHazardTap: onHazardTap,
               )
             : _SingleHazardContent(hazard: cluster.primaryHazard),
       ),
@@ -230,10 +235,12 @@ class _ClusterContent extends StatelessWidget {
   const _ClusterContent({
     required this.cluster,
     this.onZoomToCluster,
+    this.onHazardTap,
   });
 
   final HazardCluster cluster;
   final VoidCallback? onZoomToCluster;
+  final ValueChanged<EnrichedHazard>? onHazardTap;
 
   @override
   Widget build(BuildContext context) {
@@ -297,6 +304,10 @@ class _ClusterContent extends StatelessWidget {
                 ),
                 onTap: () {
                   Navigator.of(context).pop();
+                  if (onHazardTap != null) {
+                    onHazardTap!(h);
+                    return;
+                  }
                   HazardDetailSheet.show(
                     context,
                     cluster: HazardCluster(

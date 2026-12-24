@@ -19,10 +19,12 @@ class RoutePreviewScreen extends StatefulWidget {
   const RoutePreviewScreen({
     super.key,
     required this.controller,
+    this.onHazardTap,
     this.disableNetworkTiles = false,
   });
 
   final NavigationController controller;
+  final void Function(BuildContext context, EnrichedHazard hazard)? onHazardTap;
   final bool disableNetworkTiles;
 
   static String formatArrivalClock(int durationSeconds) {
@@ -92,6 +94,11 @@ class _RoutePreviewScreenState extends State<RoutePreviewScreen> {
       _focusedMapLabel = hazard.category.labelVi;
       _focusVersion++;
     });
+    final onHazardTap = widget.onHazardTap;
+    if (onHazardTap != null) {
+      onHazardTap(context, hazard);
+      return;
+    }
     HazardDetailSheet.show(
       context,
       cluster: HazardCluster(
@@ -144,6 +151,7 @@ class _RoutePreviewScreenState extends State<RoutePreviewScreen> {
                 fitBoundsPadding:
                     EdgeInsets.fromLTRB(36, stepTopPad, 36, bottomPad),
                 cameraResetVersion: _resetCameraVersion,
+                onHazardTap: widget.onHazardTap,
                 disableNetworkTiles: widget.disableNetworkTiles,
               ),
             ),

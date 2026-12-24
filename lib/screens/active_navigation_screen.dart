@@ -144,6 +144,7 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                 attributionBottomPadding: attributionBottom,
                 cameraResetVersion: _recenterVersion,
                 onUserPan: c.onUserPannedMap,
+                onHazardTap: widget.p2Hooks.onHazardTap,
                 disableNetworkTiles: widget.disableNetworkTiles,
               ),
             ),
