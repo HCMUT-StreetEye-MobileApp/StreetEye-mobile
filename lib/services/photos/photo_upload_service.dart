@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
@@ -40,6 +41,7 @@ class EvidencePhotoRecord {
     required this.createdAt,
     required this.updatedAt,
     this.reportId,
+    this.owner,
     this.photoNo,
     this.errorMessage,
   });
@@ -51,6 +53,7 @@ class EvidencePhotoRecord {
         localPath: row['local_path'] as String,
         mimeType: row['mime_type'] as String,
         idempotencyKey: row['idempotency_key'] as String,
+        owner: row['owner'] as String?,
         status: EvidencePhotoStatus.fromDb(row['status'] as String?),
         photoNo: row['photo_no'] as int?,
         errorMessage: row['error_message'] as String?,
@@ -64,6 +67,9 @@ class EvidencePhotoRecord {
   final String localPath;
   final String mimeType;
   final String idempotencyKey;
+
+  /// Account that owns this photo / parent report. Never uploaded under a different user.
+  final String? owner;
   final EvidencePhotoStatus status;
   final int? photoNo;
   final String? errorMessage;
@@ -83,6 +89,7 @@ class EvidencePhotoRecord {
         'local_path': localPath,
         'mime_type': mimeType,
         'idempotency_key': idempotencyKey,
+        'owner': owner,
         'status': status.dbValue,
         'photo_no': photoNo,
         'error_message': errorMessage,
@@ -108,8 +115,9 @@ class PhotoAddResult {
 ///
 /// - Persists each photo with a generated UUID `Idempotency-Key` BEFORE uploading.
 /// - Waits until the parent report has a valid server receipt (`report_id`).
+/// - Tracks `owner` so a photo belonging to account A is never sent under account B.
 /// - Reuses the exact same `Idempotency-Key` on every retry.
-/// - Retries transient/network failures automatically when connectivity returns.
+/// - Schedules backoff retries (respecting `Retry-After`) on 5xx/408/429 and network errors.
 class PhotoUploadService extends ChangeNotifier {
   PhotoUploadService({
     required this.api,
@@ -118,6 +126,7 @@ class PhotoUploadService extends ChangeNotifier {
     LocalDb? db,
     this._connectivity,
     this._storageDir,
+    this.retryDelays = defaultRetryDelays,
     DateTime Function()? now,
   })  : _db = db ?? LocalDb.instance,
         _now = now ?? DateTime.now;
@@ -128,15 +137,27 @@ class PhotoUploadService extends ChangeNotifier {
   static const serverBusyCode = 'SERVER_BUSY';
   static const authErrorCode = 'AUTH_REQUIRED';
 
+  static const defaultRetryDelays = [
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+    Duration(minutes: 1),
+    Duration(minutes: 2),
+    Duration(minutes: 5),
+  ];
+
   final StreetEyeApi api;
   final SessionProvider sessions;
   final ContributionRepository contributions;
   final LocalDb _db;
   final Stream<List<ConnectivityResult>>? _connectivity;
   final Future<String> Function()? _storageDir;
+  final List<Duration> retryDelays;
   final DateTime Function() _now;
 
   StreamSubscription<List<ConnectivityResult>>? _connSub;
+  Timer? _retryTimer;
+  DateTime? _nextRetryAt;
+  int _failures = 0;
   List<EvidencePhotoRecord> _photos = const [];
   Future<void>? _flushing;
   bool _flushAgain = false;
@@ -144,6 +165,8 @@ class PhotoUploadService extends ChangeNotifier {
   bool _disposed = false;
 
   List<EvidencePhotoRecord> get allPhotos => _photos;
+
+  DateTime? get nextRetryAt => _nextRetryAt;
 
   int get queuedCount =>
       _photos.where((p) => p.status == EvidencePhotoStatus.queued || p.status == EvidencePhotoStatus.uploading).length;
@@ -222,6 +245,8 @@ class PhotoUploadService extends ChangeNotifier {
     final targetPath = '$dirPath${Platform.pathSeparator}$id.${_extensionForMime(mime)}';
     await File(targetPath).writeAsBytes(bytes, flush: true);
 
+    final parentItem = findOutboxItem(contributions, reportEventId);
+    final owner = parentItem?.owner ?? (await sessions.current())?.userId;
     final now = _now().toUtc();
     final record = EvidencePhotoRecord(
       id: id,
@@ -230,6 +255,7 @@ class PhotoUploadService extends ChangeNotifier {
       localPath: targetPath,
       mimeType: mime,
       idempotencyKey: key,
+      owner: owner,
       status: EvidencePhotoStatus.queued,
       createdAt: now,
       updatedAt: now,
@@ -276,8 +302,13 @@ class PhotoUploadService extends ChangeNotifier {
 
   Future<void> _retryRecoverableAndFlush() async {
     if (_disposed) return;
+    final session = await sessions.current();
     final db = await _db.database;
-    final recoverable = _photos.where((p) => p.isRetryableFailure).toList(growable: false);
+    final recoverable = _photos.where((p) {
+      if (!p.isRetryableFailure) return false;
+      final expectedOwner = p.owner ?? findOutboxItem(contributions, p.reportEventId)?.owner;
+      return session == null || expectedOwner == null || expectedOwner == session.userId;
+    }).toList(growable: false);
     if (recoverable.isNotEmpty) {
       final nowMs = _now().millisecondsSinceEpoch;
       for (final photo in recoverable) {
@@ -302,13 +333,17 @@ class PhotoUploadService extends ChangeNotifier {
       do {
         _flushAgain = false;
         await _uploadQueued();
-      } while (_flushAgain && !_disposed);
+      } while (_flushAgain && !_disposed && _retryTimer == null);
     } finally {
       _flushing = null;
     }
   }
 
   Future<void> _uploadQueued() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _nextRetryAt = null;
+
     final db = await _db.database;
     final rows = await db.query(
       'evidence_photos',
@@ -317,6 +352,8 @@ class PhotoUploadService extends ChangeNotifier {
       orderBy: 'created_at ASC, id ASC',
     );
     if (rows.isEmpty) return;
+
+    var session = await sessions.current();
 
     for (final row in rows) {
       if (_disposed) return;
@@ -327,18 +364,27 @@ class PhotoUploadService extends ChangeNotifier {
         continue;
       }
 
+      final parentOwner = findOutboxItem(contributions, photo.reportEventId)?.owner;
+      final expectedOwner = photo.owner ?? parentOwner;
+      if (session != null && expectedOwner != null && expectedOwner != session.userId) {
+        // Never send account A's photo with account B's token.
+        continue;
+      }
+
       final file = File(photo.localPath);
       if (!await file.exists()) {
         await _updateStatus(db, photo.id, EvidencePhotoStatus.failed, errorMessage: 'MISSING_FILE');
+        await refresh();
         continue;
       }
       final bytes = await file.readAsBytes();
       if (bytes.length > maxPhotoBytes) {
         await _updateStatus(db, photo.id, EvidencePhotoStatus.failed, errorMessage: 'FILE_TOO_LARGE');
+        await refresh();
         continue;
       }
 
-      var session = await sessions.current();
+      session ??= await sessions.current();
       if (session == null) {
         await _updateStatus(
           db,
@@ -347,10 +393,23 @@ class PhotoUploadService extends ChangeNotifier {
           reportId: reportId,
           errorMessage: authErrorCode,
         );
+        await refresh();
         continue;
       }
 
-      await _updateStatus(db, photo.id, EvidencePhotoStatus.uploading, reportId: reportId);
+      if (expectedOwner != null && expectedOwner != session.userId) {
+        continue;
+      }
+
+      final activeOwner = expectedOwner ?? session.userId;
+      // Record owner before the first request so switching accounts later cannot resend it.
+      await _updateStatus(
+        db,
+        photo.id,
+        EvidencePhotoStatus.uploading,
+        reportId: reportId,
+        owner: activeOwner,
+      );
       await refresh();
 
       ContributionResponse response;
@@ -364,7 +423,7 @@ class PhotoUploadService extends ChangeNotifier {
         );
         if (response.statusCode == 401) {
           final fresh = await sessions.current(refresh: true);
-          if (fresh != null && fresh.userId == session.userId) {
+          if (fresh != null && fresh.userId == activeOwner) {
             session = fresh;
             response = await api.uploadReportPhoto(
               reportId: reportId,
@@ -373,6 +432,17 @@ class PhotoUploadService extends ChangeNotifier {
               idempotencyKey: photo.idempotencyKey,
               accessToken: session.accessToken,
             );
+          } else {
+            await _updateStatus(
+              db,
+              photo.id,
+              EvidencePhotoStatus.failed,
+              reportId: reportId,
+              owner: activeOwner,
+              errorMessage: authErrorCode,
+            );
+            await refresh();
+            return;
           }
         }
       } on Object {
@@ -381,20 +451,24 @@ class PhotoUploadService extends ChangeNotifier {
           photo.id,
           EvidencePhotoStatus.failed,
           reportId: reportId,
+          owner: activeOwner,
           errorMessage: networkErrorCode,
         );
         await refresh();
-        continue;
+        _scheduleRetry(null);
+        return;
       }
 
       if (response.accepted) {
         final parsed = PhotoUploadResponse.tryParse(response.body);
         if (parsed != null) {
+          _failures = 0;
           await _updateStatus(
             db,
             photo.id,
             EvidencePhotoStatus.pendingReview,
             reportId: reportId,
+            owner: activeOwner,
             photoNo: parsed.photoNo,
             errorMessage: null,
           );
@@ -404,8 +478,12 @@ class PhotoUploadService extends ChangeNotifier {
             photo.id,
             EvidencePhotoStatus.failed,
             reportId: reportId,
+            owner: activeOwner,
             errorMessage: serverBusyCode,
           );
+          await refresh();
+          _scheduleRetry(response.retryAfter);
+          return;
         }
       } else if (response.statusCode == 401) {
         await _updateStatus(
@@ -413,6 +491,7 @@ class PhotoUploadService extends ChangeNotifier {
           photo.id,
           EvidencePhotoStatus.failed,
           reportId: reportId,
+          owner: activeOwner,
           errorMessage: authErrorCode,
         );
       } else if (response.canRetry) {
@@ -421,14 +500,19 @@ class PhotoUploadService extends ChangeNotifier {
           photo.id,
           EvidencePhotoStatus.failed,
           reportId: reportId,
+          owner: activeOwner,
           errorMessage: serverBusyCode,
         );
+        await refresh();
+        _scheduleRetry(response.retryAfter);
+        return;
       } else {
         await _updateStatus(
           db,
           photo.id,
           EvidencePhotoStatus.failed,
           reportId: reportId,
+          owner: activeOwner,
           errorMessage: response.errorCode ?? 'HTTP ${response.statusCode}',
         );
       }
@@ -436,11 +520,25 @@ class PhotoUploadService extends ChangeNotifier {
     }
   }
 
+  void _scheduleRetry(Duration? serverHint) {
+    if (_disposed || retryDelays.isEmpty) return;
+    final delay = serverHint ?? retryDelays[math.min(_failures, retryDelays.length - 1)];
+    _failures++;
+    _nextRetryAt = _now().add(delay);
+    _retryTimer?.cancel();
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      _nextRetryAt = null;
+      unawaited(_retryRecoverableAndFlush());
+    });
+  }
+
   Future<void> _updateStatus(
     Database db,
     String id,
     EvidencePhotoStatus status, {
     String? reportId,
+    String? owner,
     int? photoNo,
     String? errorMessage,
   }) {
@@ -449,6 +547,7 @@ class PhotoUploadService extends ChangeNotifier {
       'updated_at': _now().millisecondsSinceEpoch,
       'error_message': errorMessage,
       'report_id': ?reportId,
+      'owner': ?owner,
       'photo_no': ?photoNo,
     };
     return db.update('evidence_photos', values, where: 'id = ?', whereArgs: [id]);
@@ -513,6 +612,8 @@ class PhotoUploadService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     contributions.removeListener(_onContributionsChanged);
     unawaited(_connSub?.cancel());
     super.dispose();

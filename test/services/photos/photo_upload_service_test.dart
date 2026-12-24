@@ -15,9 +15,12 @@ import 'package:streeteye_test/services/photos/photo_upload_service.dart';
 import '../../helpers/temp_database.dart';
 
 class _FixedSession implements SessionProvider {
+  _FixedSession([this.session = const ApiSession(userId: 'u1', accessToken: 'tok')]);
+
+  ApiSession? session;
+
   @override
-  Future<ApiSession?> current({bool refresh = false}) async =>
-      const ApiSession(userId: 'u1', accessToken: 'tok');
+  Future<ApiSession?> current({bool refresh = false}) async => session;
 }
 
 /// Minimal valid JPEG bytes (magic header FF D8 FF E0).
@@ -196,5 +199,149 @@ void main() {
     }
     final sixth = await photos.addPhotoFile(reportEventId: 'r1', sourcePath: ok.path);
     expect(sixth.failure, PhotoAddFailure.limitReached);
+  });
+
+  test('does not upload account A photo under account B after switching accounts', () async {
+    final db = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    final connController = StreamController<List<ConnectivityResult>>.broadcast();
+    final session = _FixedSession(const ApiSession(userId: 'user-a', accessToken: 'tok-a'));
+    final seenAuthHeaders = <String>[];
+    final seenKeys = <String>[];
+    var failFirst = true;
+
+    final photoClient = MockClient((req) async {
+      seenAuthHeaders.add(req.headers['authorization'] ?? req.headers['Authorization'] ?? '');
+      seenKeys.add(req.headers['idempotency-key'] ?? req.headers['Idempotency-Key'] ?? '');
+      if (failFirst) {
+        failFirst = false;
+        throw const SocketException('offline');
+      }
+      return http.Response(
+        jsonEncode({'report_id': 'rep-a', 'photo_no': 1, 'moderation_status': 'pending'}),
+        201,
+      );
+    });
+
+    final repo = ContributionRepository(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async => http.Response('{}', 500))),
+      db: db,
+      sessions: session,
+      connectivity: const Stream.empty(),
+    );
+    final photos = PhotoUploadService(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: photoClient),
+      sessions: session,
+      contributions: repo,
+      db: db,
+      connectivity: connController.stream,
+      storageDir: () async => '${tempDir.path}/stored',
+    );
+    addTearDown(() async {
+      photos.dispose();
+      repo.dispose();
+      await connController.close();
+      await db.close();
+    });
+
+    await repo.start();
+    await photos.start();
+
+    final sampleFile = await writeFile('owner.jpg', _jpegBytes());
+    final added = await photos.addPhotoFile(
+      reportEventId: 'ev-a',
+      reportId: 'rep-a',
+      sourcePath: sampleFile.path,
+    );
+    expect(added.record?.owner, 'user-a');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await photos.idle;
+    expect(seenAuthHeaders, ['Bearer tok-a']);
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.failed);
+
+    // Switch to account B: neither flush, connectivity recovery, nor retryPhoto may send with tok-b.
+    session.session = const ApiSession(userId: 'user-b', accessToken: 'tok-b');
+    await photos.flush();
+    connController.add([ConnectivityResult.wifi]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await photos.idle;
+    await photos.retryPhoto(added.record!.id);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await photos.idle;
+
+    expect(seenAuthHeaders, ['Bearer tok-a']);
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.queued);
+
+    // Switching back to account A uploads with the exact same Idempotency-Key.
+    session.session = const ApiSession(userId: 'user-a', accessToken: 'tok-a');
+    await photos.flush();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await photos.idle;
+
+    expect(seenAuthHeaders, ['Bearer tok-a', 'Bearer tok-a']);
+    expect(seenKeys[1], seenKeys[0]);
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.pendingReview);
+  });
+
+  test('automatically schedules retry after HTTP 503 without connectivity change', () async {
+    final db = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    var attempts = 0;
+
+    final photoClient = MockClient((req) async {
+      attempts++;
+      if (attempts == 1) {
+        return http.Response(
+          jsonEncode({'error': {'code': 'SERVICE_UNAVAILABLE'}}),
+          503,
+        );
+      }
+      return http.Response(
+        jsonEncode({'report_id': 'rep-503', 'photo_no': 1, 'moderation_status': 'pending'}),
+        201,
+      );
+    });
+
+    final repo = ContributionRepository(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async => http.Response('{}', 500))),
+      db: db,
+      sessions: _FixedSession(),
+      connectivity: const Stream.empty(),
+    );
+    final photos = PhotoUploadService(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: photoClient),
+      sessions: _FixedSession(),
+      contributions: repo,
+      db: db,
+      connectivity: const Stream.empty(),
+      storageDir: () async => '${tempDir.path}/stored',
+      retryDelays: const [Duration(milliseconds: 40)],
+    );
+    addTearDown(() async {
+      photos.dispose();
+      repo.dispose();
+      await db.close();
+    });
+
+    await repo.start();
+    await photos.start();
+
+    final sampleFile = await writeFile('retry503.jpg', _jpegBytes());
+    await photos.addPhotoFile(
+      reportEventId: 'ev-503',
+      reportId: 'rep-503',
+      sourcePath: sampleFile.path,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await photos.idle;
+    expect(attempts, 1);
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.failed);
+    expect(photos.allPhotos.single.errorMessage, PhotoUploadService.serverBusyCode);
+    expect(photos.nextRetryAt, isNotNull);
+
+    // Wait for automatic retry timer (no connectivity event, no manual retryPhoto).
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await photos.idle;
+    expect(attempts, 2);
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.pendingReview);
+    expect(photos.allPhotos.single.photoNo, 1);
   });
 }
