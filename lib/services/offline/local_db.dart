@@ -8,6 +8,7 @@
 //   evidence_photos : hàng đợi ảnh chứng cứ chờ tải lên sau khi báo cáo có biên nhận
 //
 // Dòng nào hết tác dụng thì bị xóa: app không được tích lũy lịch sử di chuyển của người dùng.
+import 'dart:io';
 import 'package:sqflite/sqflite.dart';
 
 class LocalDb {
@@ -19,7 +20,7 @@ class LocalDb {
   // Không dùng lại tên 'streeteye_offline.db': bản trên main cũng tạo file tên đó
   // nhưng với các bảng khác, cài đè lên nhau sẽ lỗi "no such table".
   static const _dbName = 'streeteye_p4.db';
-  static const _version = 2;
+  static const _version = 3;
 
   /// Cú xóc chưa xem lại sau thời gian này thì bỏ.
   static const bumpLifetime = Duration(hours: 24);
@@ -114,6 +115,7 @@ class LocalDb {
         local_path      TEXT    NOT NULL,
         mime_type       TEXT    NOT NULL,
         idempotency_key TEXT    NOT NULL,
+        owner           TEXT,             -- tài khoản gắn với ảnh, không gửi lại bằng tài khoản khác
         status          TEXT    NOT NULL, -- queued | uploading | pending_review | failed
         photo_no        INTEGER,
         error_message   TEXT,
@@ -168,6 +170,9 @@ class LocalDb {
         'CREATE INDEX IF NOT EXISTS idx_photos_status ON evidence_photos(status, created_at)',
       );
     }
+    if (oldVersion < 3) {
+      await db.execute('ALTER TABLE evidence_photos ADD COLUMN owner TEXT');
+    }
   }
 
   /// Dọn dữ liệu quá hạn. OutboxSyncService.start() gọi mỗi lần mở app.
@@ -179,8 +184,30 @@ class LocalDb {
         where: "status <> 'queued' AND updated_at < ?", whereArgs: [before(resultLifetime)]);
     await db.delete('outbox', where: 'created_at < ?', whereArgs: [before(queueLifetime)]);
     await db.delete('trips', where: 'ended_at < ?', whereArgs: [before(tripLifetime)]);
-    await db.delete('evidence_photos',
-        where: 'created_at < ?', whereArgs: [before(queueLifetime)]);
+    final expiredPhotos = await db.query(
+      'evidence_photos',
+      columns: ['id', 'local_path'],
+      where: 'created_at < ?',
+      whereArgs: [before(queueLifetime)],
+    );
+    if (expiredPhotos.isNotEmpty) {
+      final expiredIds = <String>[];
+      for (final row in expiredPhotos) {
+        expiredIds.add(row['id'] as String);
+        final path = row['local_path'] as String?;
+        if (path == null || path.isEmpty) continue;
+        try {
+          final file = File(path);
+          if (await file.exists()) {
+            await file.delete();
+          }
+        } on FileSystemException {
+          // File may already be deleted or inaccessible; still drop the DB row.
+        }
+      }
+      final placeholders = List.filled(expiredIds.length, '?').join(',');
+      await db.delete('evidence_photos', where: 'id IN ($placeholders)', whereArgs: expiredIds);
+    }
   }
 
   Future<void> close() async {

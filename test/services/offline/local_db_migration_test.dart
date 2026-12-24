@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
@@ -117,13 +118,21 @@ void main() {
       ),
     );
 
+    final tempDir = await Directory.systemTemp.createTemp('streeteye_prune_test_');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+    final recentFile = File('${tempDir.path}/recent.jpg')..writeAsBytesSync([1, 2, 3]);
+    final oldFile = File('${tempDir.path}/old.jpg')..writeAsBytesSync([4, 5, 6]);
+
     await db.insert('evidence_photos', {
       'id': 'p-recent',
       'report_event_id': 'ev-1',
       'report_id': null,
-      'local_path': '/tmp/recent.jpg',
+      'local_path': recentFile.path,
       'mime_type': 'image/jpeg',
       'idempotency_key': 'key-1',
+      'owner': 'u1',
       'status': 'queued',
       'photo_no': null,
       'error_message': null,
@@ -134,9 +143,10 @@ void main() {
       'id': 'p-old',
       'report_event_id': 'ev-1',
       'report_id': null,
-      'local_path': '/tmp/old.jpg',
+      'local_path': oldFile.path,
       'mime_type': 'image/jpeg',
       'idempotency_key': 'key-2',
+      'owner': 'u1',
       'status': 'failed',
       'photo_no': null,
       'error_message': 'NETWORK_ERROR',
@@ -151,5 +161,56 @@ void main() {
 
     final remainingPhotos = await db.query('evidence_photos');
     expect(remainingPhotos.map((r) => r['id']), ['p-recent']);
+    expect(remainingPhotos.single['owner'], 'u1');
+    expect(recentFile.existsSync(), isTrue);
+    expect(oldFile.existsSync(), isFalse);
+  });
+
+  test('migrates version 2 database to version 3 adding evidence_photos.owner', () async {
+    final path = tempDatabasePath();
+    final v2 = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: 2,
+        onCreate: (db, _) async {
+          await db.execute('''
+            CREATE TABLE evidence_photos (
+              id TEXT PRIMARY KEY,
+              report_event_id TEXT NOT NULL,
+              report_id TEXT,
+              local_path TEXT NOT NULL,
+              mime_type TEXT NOT NULL,
+              idempotency_key TEXT NOT NULL,
+              status TEXT NOT NULL,
+              photo_no INTEGER,
+              error_message TEXT,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            )''');
+          await db.insert('evidence_photos', {
+            'id': 'legacy-photo',
+            'report_event_id': 'ev-1',
+            'report_id': 'rep-1',
+            'local_path': '/tmp/legacy.jpg',
+            'mime_type': 'image/jpeg',
+            'idempotency_key': 'k-legacy',
+            'status': 'queued',
+            'photo_no': null,
+            'error_message': null,
+            'created_at': 1000,
+            'updated_at': 1000,
+          });
+        },
+      ),
+    );
+    await v2.close();
+
+    final localDb = LocalDb(factory: databaseFactoryFfi, path: path);
+    addTearDown(localDb.close);
+    final db = await localDb.database;
+    final rows = await db.query('evidence_photos');
+    expect(rows.single['id'], 'legacy-photo');
+    expect(rows.single.containsKey('owner'), isTrue);
+    expect(rows.single['owner'], isNull);
   });
 }
