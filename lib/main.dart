@@ -19,7 +19,7 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
   final _location = LocationService();
 
   bool _running = false;
-  bool _stoppedMode = false;
+  bool _autoThrottle = true;
   bool _gpsWeak = false;
   String _status = 'Idle';
   final List<String> _logs = [];
@@ -52,6 +52,7 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
   void initState() {
     super.initState();
     _audio.init();
+    _location.onModeChanged = (mode) => _log('GPS mode: ${mode.name}');
     _location.onGpsWeakState = (weak) {
       setState(() => _gpsWeak = weak);
       if (weak) _log('GPS signal weak');
@@ -139,12 +140,12 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
               child: const Text('Test Vietnamese TTS (Play Music First!)'),
             ),
             SwitchListTile(
-              title: const Text('Stopped Mode (P4 Throttle Hook)'),
-              value: _stoppedMode,
+              title: const Text('Auto GPS throttle when stopped (P4)'),
+              value: _autoThrottle,
               onChanged: (val) {
-                setState(() => _stoppedMode = val);
-                _location.setStoppedMode(val);
-                _log('Stopped mode: $val');
+                setState(() => _autoThrottle = val);
+                _location.autoThrottle = val;
+                _log('Auto throttle: $val');
               },
             ),
             const Divider(),
