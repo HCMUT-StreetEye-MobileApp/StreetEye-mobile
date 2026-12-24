@@ -8,150 +8,166 @@ import 'package:streeteye_test/services/adapters/landmark_photo_enrichment_servi
 import 'package:streeteye_test/services/adapters/route_planner_service.dart';
 
 void main() {
-  group('LandmarkPhotoEnrichmentService', () {
+  group('LandmarkPhotoEnrichmentService (KartaView 2.0)', () {
     PlannedRouteOption buildSampleRoute(List<RouteManeuver> maneuvers) =>
         PlannedRouteOption(
           id: 'r-test',
           routeRevision: 'r-test-1',
           label: 'Primary',
           summaryNote: 'Via Le Loi',
-          distanceMeters: 2500,
-          durationSeconds: 360,
+          distanceMeters: 1500,
+          durationSeconds: 240,
           geometry: const [
-            GeoPoint(latitude: 10.7700, longitude: 106.6600),
-            GeoPoint(latitude: 10.7725, longitude: 106.6980),
+            GeoPoint(latitude: 10.7720, longitude: 106.6970),
+            GeoPoint(latitude: 10.7730, longitude: 106.6990),
           ],
           maneuvers: maneuvers,
           originLabel: 'A',
           destination: StreetEyePilotData.presets.first,
         );
 
-    test('Uses exact Wikipedia thumburl verbatim, skips logos/SVGs, and caches grid cells', () async {
-      var wikiCalls = 0;
-      const exactThumbUrl =
-          'https://thumb.wikimedia.org/wikipedia/commons/thumb/9/91/Ben_Thanh_market_2.jpg/960px-Ben_Thanh_market_2.jpg?utm_source=vi.wikipedia.org';
-
-      final client = MockClient((req) async {
-        if (req.url.host == 'vi.wikipedia.org') {
-          wikiCalls++;
-          return http.Response(
-            jsonEncode({
-              'query': {
-                'pages': {
-                  '1': {
-                    'index': 1,
-                    'title': 'Biểu trưng HCM',
-                    'thumbnail': {
-                      'source': 'https://upload.wikimedia.org/wikipedia/commons/f/f0/HCMCUT.svg.png',
-                    },
-                  },
-                  '2': {
-                    'index': 2,
-                    'title': 'Chợ Bến Thành',
-                    'thumbnail': {'source': exactThumbUrl},
-                  },
-                },
-              },
-            }),
-            200,
-            headers: const {'content-type': 'application/json; charset=utf-8'},
-          );
-        }
-        return http.Response('{}', 200);
-      });
-
-      final service = LandmarkPhotoEnrichmentService(
-        client: client,
-        enableBundledCatalog: false,
-      );
-      addTearDown(service.close);
-
-      final m1 = const RouteManeuver(
-        maneuverId: 'm1',
-        location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
-        instructionVi: 'Đến Chợ Bến Thành',
-      );
-      final m2 = const RouteManeuver(
-        maneuverId: 'm2',
-        location: GeoPoint(latitude: 10.77251, longitude: 106.69801),
-        instructionVi: 'Rẽ phải gần Chợ Bến Thành',
-      );
-
-      final enriched = await service.enrichRouteCues(
-        route: buildSampleRoute([m1, m2]),
-        existingCues: [
-          EnrichedTurnCue(
-            maneuverId: 'm1',
-            landmarkNameVi: 'm1',
-            instructionVi: 'Đến Chợ Bến Thành',
-            location: m1.location,
-            approachBearing: 0,
-          ),
-          EnrichedTurnCue(
-            maneuverId: 'm2',
-            landmarkNameVi: 'm2',
-            instructionVi: 'Rẽ phải gần Chợ Bến Thành',
-            location: m2.location,
-            approachBearing: 90,
-          ),
-        ],
-      );
-
-      expect(wikiCalls, 1); // Grid cache deduplicated m1 & m2
-      expect(enriched[0].landmarkNameVi, 'Chợ Bến Thành');
-      expect(enriched[0].images.single.url, exactThumbUrl);
-      expect(enriched[1].images.single.url, exactThumbUrl);
+    test('buildCdnUrl base64url-encodes raw storage URL without padding', () {
+      const raw =
+          'https://storage13.openstreetcam.org/files/photo/2025/3/28/lth/10733065_bdfb5_67e6d5aee36d8.jpg';
+      final cdn = LandmarkPhotoEnrichmentService.buildCdnUrl(raw);
+      expect(cdn.startsWith('https://cdn.kartaview.org/pr:sharp/'), isTrue);
+      expect(cdn.contains('='), isFalse);
+      expect(LandmarkPhotoEnrichmentService.buildCdnUrl(cdn), cdn);
     });
 
-    test('Falls back to Wikimedia Commons JPEG and never overwrites P5 backend images', () async {
-      const commonsUrl =
-          'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bd/To_Hien_Thanh.jpg/960px-To_Hien_Thanh.jpg?utm_source=commons.wikimedia.org';
-
+    test('Prefers 360° panorama over dashcam photos regardless of heading', () async {
       final client = MockClient((req) async {
-        if (req.url.host == 'vi.wikipedia.org') {
-          return http.Response(jsonEncode({'query': {'pages': {}}}), 200);
-        }
+        expect(req.url.host, 'api.kartaview.org');
         return http.Response(
           jsonEncode({
-            'query': {
-              'pages': {
-                '10': {
-                  'index': 1,
-                  'title': 'File:Tô Hiến Thành q10-hcmvn - panoramio.jpg',
-                  'imageinfo': [
-                    {'mime': 'image/jpeg', 'thumburl': commonsUrl},
-                  ],
+            'result': {
+              'data': [
+                {
+                  'id': 'dash-1',
+                  'lat': '10.77250',
+                  'lng': '106.69800',
+                  'fieldOfView': '0',
+                  'heading': '90',
+                  'fileurlLTh': 'https://storage13.openstreetcam.org/dash.jpg',
+                  'fileurlProc': 'https://storage13.openstreetcam.org/dash_proc.jpg',
+                  'shotDate': '2025-05-01 10:00:00.000',
                 },
-              },
+                {
+                  'id': 'pano-360',
+                  'lat': '10.77252',
+                  'lng': '106.69802',
+                  'fieldOfView': '360',
+                  'heading': '270',
+                  'fileurlLTh': 'https://storage13.openstreetcam.org/pano_lth.jpg',
+                  'fileurlProc': 'https://storage13.openstreetcam.org/pano_proc.jpg',
+                  'shotDate': '2024-06-01 10:00:00.000',
+                },
+              ],
             },
           }),
           200,
-          headers: const {'content-type': 'application/json; charset=utf-8'},
+          headers: const {'content-type': 'application/json'},
         );
       });
 
-      final service = LandmarkPhotoEnrichmentService(
-        client: client,
-        enableBundledCatalog: false,
-      );
+      final service = LandmarkPhotoEnrichmentService(client: client);
       addTearDown(service.close);
 
-      final mBackend = const RouteManeuver(
-        maneuverId: 'm-backend',
-        location: GeoPoint(latitude: 10.7726, longitude: 106.6602),
-        instructionVi: 'Rẽ phải',
-      );
-      final mEmpty = const RouteManeuver(
-        maneuverId: 'm-empty',
-        location: GeoPoint(latitude: 10.7726, longitude: 106.6602),
-        instructionVi: 'Đi tiếp',
+      const m = RouteManeuver(
+        maneuverId: 'm1',
+        location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
+        instructionVi: 'Rẽ phải vào Lê Lợi',
+        roadName: 'Lê Lợi',
+        approachBearing: 90,
       );
 
-      final existingBackendCue = EnrichedTurnCue(
-        maneuverId: 'm-backend',
-        landmarkNameVi: 'Mốc từ P5',
-        instructionVi: 'Rẽ phải',
-        location: mBackend.location,
+      final enriched = await service.enrichRouteCues(
+        route: buildSampleRoute([m]),
+        existingCues: const [],
+      );
+
+      expect(enriched.single.landmarkNameVi, 'Lê Lợi');
+      final img = enriched.single.images.single;
+      expect(img.source, LandmarkImageSource.kartaview);
+      expect(img.imageId, 'kartaview::pano-360');
+      expect(img.isPanorama360, isTrue);
+      expect(img.offlineAllowed, isFalse);
+      expect(img.fullResUrl, startsWith('https://cdn.kartaview.org/pr:sharp/'));
+      expect(img.attribution, contains('360°'));
+    });
+
+    test('Filters out wrong-direction dashcam photos and keeps forward-aligned ones', () async {
+      final client = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'result': {
+              'data': [
+                {
+                  'id': 'wrong-way',
+                  'lat': '10.7725',
+                  'lng': '106.6980',
+                  'fieldOfView': '0',
+                  'heading': '270', // Opposite of 90°
+                  'fileurlLTh': 'https://storage13.openstreetcam.org/wrong.jpg',
+                },
+              ],
+            },
+          }),
+          200,
+          headers: const {'content-type': 'application/json'},
+        );
+      });
+
+      final service = LandmarkPhotoEnrichmentService(client: client);
+      addTearDown(service.close);
+
+      const mOpposite = RouteManeuver(
+        maneuverId: 'm-opp',
+        location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
+        instructionVi: 'Đi thẳng',
+        approachBearing: 90,
+      );
+      final noneResult = await service.enrichRouteCues(
+        route: buildSampleRoute([mOpposite]),
+        existingCues: const [],
+      );
+      expect(noneResult, isEmpty);
+
+      // Same cached photo matches when approachBearing aligns (285° vs 270° = 15°)
+      const mAligned = RouteManeuver(
+        maneuverId: 'm-ok',
+        location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
+        instructionVi: 'Đi thẳng',
+        roadName: 'Tô Hiến Thành',
+        approachBearing: 285,
+      );
+      final alignedResult = await service.enrichRouteCues(
+        route: buildSampleRoute([mAligned]),
+        existingCues: const [],
+      );
+      expect(alignedResult.single.images.single.imageId, 'kartaview::wrong-way');
+      expect(alignedResult.single.images.single.isPanorama360, isFalse);
+    });
+
+    test('Never overwrites P5 backend images and makes 0 HTTP calls offline', () async {
+      var calls = 0;
+      final client = MockClient((_) async {
+        calls++;
+        return http.Response('{"result":{"data":[]}}', 200);
+      });
+      final service = LandmarkPhotoEnrichmentService(client: client);
+      addTearDown(service.close);
+
+      const m = RouteManeuver(
+        maneuverId: 'm-p5',
+        location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
+        instructionVi: 'Rẽ trái',
+      );
+      final p5Cue = EnrichedTurnCue(
+        maneuverId: 'm-p5',
+        landmarkNameVi: 'Mốc P5',
+        instructionVi: 'Rẽ trái',
+        location: m.location,
         approachBearing: 0,
         images: [
           LandmarkImageInfo(
@@ -164,57 +180,19 @@ void main() {
         ],
       );
 
-      final enriched = await service.enrichRouteCues(
-        route: buildSampleRoute([mBackend, mEmpty]),
-        existingCues: [
-          existingBackendCue,
-          EnrichedTurnCue(
-            maneuverId: 'm-empty',
-            landmarkNameVi: 'Đi tiếp',
-            instructionVi: 'Đi tiếp',
-            location: mEmpty.location,
-            approachBearing: 0,
-          ),
-        ],
+      final kept = await service.enrichRouteCues(
+        route: buildSampleRoute([m]),
+        existingCues: [p5Cue],
       );
+      expect(calls, 0);
+      expect(kept.single.images.single.imageId, 'p5-img-1');
 
-      expect(enriched[0].images.single.imageId, 'p5-img-1');
-      expect(enriched[1].images.single.url, commonsUrl);
-      expect(enriched[1].landmarkNameVi, 'Tô Hiến Thành q10-hcmvn');
-    });
-
-    test('Matches bundled HCMC landmark assets offline with zero HTTP calls', () async {
-      var calls = 0;
-      final client = MockClient((_) async {
-        calls++;
-        return http.Response('{}', 200);
-      });
-      final service = LandmarkPhotoEnrichmentService(client: client);
-      addTearDown(service.close);
-
-      const mBenThanh = RouteManeuver(
-        maneuverId: 'm-bt',
-        location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
-        instructionVi: 'Đến Chợ Bến Thành',
-      );
-      const mFarAway = RouteManeuver(
-        maneuverId: 'm-far',
-        location: GeoPoint(latitude: 10.9500, longitude: 106.9000),
-        instructionVi: 'Rẽ trái',
-      );
-      final enriched = await service.enrichRouteCues(
-        route: buildSampleRoute([mBenThanh, mFarAway]),
+      await service.enrichRouteCues(
+        route: buildSampleRoute([m]),
         existingCues: const [],
         isOffline: true,
       );
       expect(calls, 0);
-      expect(enriched.length, 1);
-      expect(enriched.first.landmarkNameVi, 'Chợ Bến Thành');
-      expect(
-        enriched.first.images.single.url,
-        'asset://assets/images/landmarks/ben_thanh_market.jpg',
-      );
-      expect(enriched.first.images.single.offlineAllowed, isTrue);
     });
   });
 }

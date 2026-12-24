@@ -10,6 +10,7 @@ import '../components/common/permission_rationale_view.dart';
 import '../components/common/state_feedback_view.dart';
 import '../components/map/hazard_detail_sheet.dart';
 import '../components/map/streeteye_map_view.dart';
+import '../components/navigation/street_view_360_viewer.dart';
 import '../components/navigation/turn_landmark_card.dart';
 
 /// Route Preview screen faithful to Figma v0.3 (`route.png`), upgraded with
@@ -123,7 +124,7 @@ class _RoutePreviewScreenState extends State<RoutePreviewScreen> {
                 _focusedStepIndex! < maneuvers.length)
             ? _focusedStepIndex
             : null;
-        final stepTopPad = activeStepIdx != null ? 320.0 : topPad;
+        final stepTopPad = activeStepIdx != null ? 350.0 : topPad;
 
         return Stack(
           children: [
@@ -555,68 +556,18 @@ class _StepPreviewCard extends StatelessWidget {
           ),
           const SizedBox(height: StreetEyeSpacing.sm),
           if (image != null)
-            ClipRRect(
-              borderRadius: StreetEyeRadii.control,
-              child: SizedBox(
-                height: 156,
-                width: double.infinity,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _LandmarkThumbImage(
-                      image: image,
-                      fallbackWidget: _noPhotoStrip(isEnriching: false),
-                    ),
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: StreetEyeColors.navDarkOverlay,
-                          borderRadius: StreetEyeRadii.pillRadius,
-                        ),
-                        child: Text(
-                          image.attribution,
-                          style: StreetEyeTypography.caption.copyWith(
-                            color: StreetEyeColors.inkOnDark,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 6,
-                      right: 6,
-                      bottom: 6,
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: StreetEyeColors.navDarkOverlay,
-                            borderRadius: StreetEyeRadii.control,
-                          ),
-                          child: Text(
-                            cue?.landmarkNameVi ?? maneuver.roadName ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: StreetEyeTypography.caption.copyWith(
-                              color: StreetEyeColors.inkOnDark,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+            StreetView360Viewer(
+              image: image,
+              targetHeadingDeg: maneuver.approachBearing,
+              height: 172,
+              interactive: true,
+              fallbackWidget: _noPhotoStrip(isEnriching: false),
+              onExpandFullScreen: () => StreetView360Modal.show(
+                context,
+                image: image,
+                title: 'Bước ${stepIndex + 1}/$totalSteps · ${maneuver.roadName ?? maneuver.direction.labelVi}',
+                subtitle: '$segText${maneuver.instructionVi}',
+                targetHeadingDeg: maneuver.approachBearing,
               ),
             )
           else
@@ -692,8 +643,8 @@ class _StepPreviewCard extends StatelessWidget {
           Expanded(
             child: Text(
               isEnriching
-                  ? 'Đang tìm ảnh mốc đường phố gần ngã rẽ này...'
-                  : 'Chưa có ảnh mốc tại ngã rẽ này · chỉ dẫn theo tên đường',
+                  ? 'Đang tìm ảnh mặt đường / 360° gần ngã rẽ này...'
+                  : 'Chưa có ảnh mặt đường tại ngã rẽ này · chỉ dẫn theo tên đường',
               style: StreetEyeTypography.caption.copyWith(
                 color: StreetEyeColors.inkOnDarkMuted,
               ),
@@ -1253,8 +1204,8 @@ class _TurnStepsExpander extends StatelessWidget {
   Widget build(BuildContext context) {
     final now = DateTime.now().toUtc();
     final photoBadgeText = isEnrichingPhotos
-        ? 'Đang tải ảnh mốc...'
-        : (photoCount > 0 ? '$photoCount ảnh mốc' : null);
+        ? 'Đang tìm ảnh đường phố...'
+        : (photoCount > 0 ? '$photoCount ảnh đường phố' : null);
 
     return Material(
       type: MaterialType.transparency,
@@ -1390,16 +1341,46 @@ class _TurnStepsExpander extends StatelessWidget {
                     child: SizedBox(
                       width: 64,
                       height: 44,
-                      child: _LandmarkThumbImage(
-                        image: image,
-                        fallbackWidget: const ColoredBox(
-                          color: StreetEyeColors.borderLight,
-                          child: Icon(
-                            Icons.image_not_supported_outlined,
-                            size: 16,
-                            color: StreetEyeColors.inkSecondary,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _LandmarkThumbImage(
+                            image: image,
+                            fallbackWidget: const ColoredBox(
+                              color: StreetEyeColors.borderLight,
+                              child: Icon(
+                                Icons.image_not_supported_outlined,
+                                size: 16,
+                                color: StreetEyeColors.inkSecondary,
+                              ),
+                            ),
                           ),
-                        ),
+                          if (image.isPanorama360)
+                            Positioned(
+                              right: 3,
+                              bottom: 3,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: StreetEyeColors.primaryBlue,
+                                  borderRadius: const BorderRadius.all(
+                                    Radius.circular(4),
+                                  ),
+                                ),
+                                child: const Text(
+                                  '360°',
+                                  style: TextStyle(
+                                    color: StreetEyeColors.inkOnDark,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),

@@ -266,18 +266,18 @@ void main() {
 
       // Open Google-Maps-style step preview card
       await tester.tap(find.text('Xem từng bước'));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('Bước 1/2'), findsOneWidget);
       expect(find.textContaining('Rẽ phải vào Tô Hiến Thành'), findsOneWidget);
 
       // Next step
       await tester.tap(find.text('Tiếp'));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('Bước 2/2'), findsOneWidget);
 
       // Previous step
       await tester.tap(find.text('Trước'));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('Bước 1/2'), findsOneWidget);
 
       // Close back to full route

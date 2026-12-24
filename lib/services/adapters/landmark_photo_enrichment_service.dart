@@ -6,40 +6,53 @@ import '../../models/p1_landmark_models.dart';
 import '../../models/p1_route_models.dart';
 import '../radar/geofence_engine.dart';
 
-class _BundledLandmarkEntry {
-  const _BundledLandmarkEntry({
+class _KartaViewCandidate {
+  const _KartaViewCandidate({
     required this.id,
-    required this.nameVi,
-    required this.assetPath,
     required this.location,
-    required this.attribution,
-    this.radiusMeters = 350,
+    required this.fieldOfView,
+    required this.heading,
+    required this.lowThumbUrl,
+    required this.procUrl,
+    required this.shotDate,
+    required this.distanceMeters,
   });
 
   final String id;
-  final String nameVi;
-  final String assetPath;
   final GeoPoint location;
-  final String attribution;
-  final double radiusMeters;
+  final int fieldOfView;
+  final double? heading;
+  final String? lowThumbUrl;
+  final String? procUrl;
+  final DateTime? shotDate;
+  final double distanceMeters;
+
+  bool get is360 => fieldOfView >= 350;
 }
 
-/// Enriches route maneuvers with real geotagged HCMC street landmark photos:
-/// 1. Never overwrites usable images already returned by P5 backend.
-/// 2. Matches bundled local CC-BY-SA HCMC landmark JPEGs (`offlineAllowed: true`)
-///    within 350 m — instant load & works even offline.
-/// 3. Falls back to live Vietnamese Wikipedia / Wikimedia Commons GeoSearch
-///    (`origin=*`, exact `thumburl` verbatim, no `User-Agent` header on Web)
-///    for up to [maxManeuversPerRoute] turns (>= [minSpacingMeters] apart),
-///    streaming progressive updates via `onBatchUpdate`.
+/// Enriches route maneuvers strictly with **real road-level & 360° panorama
+/// street imagery** from KartaView 2.0 (`api.kartaview.org` + `cdn.kartaview.org`).
+///
+/// Design principles:
+/// - **Zero irrelevant photos:** No Wikipedia/Wikimedia tourist buildings, logos,
+///   or unrelated landmarks — if a turn has no eligible street-level capture, it
+///   stays clean text-only guidance (TASK-06 fallback).
+/// - **Priority 1:** True 360° road panoramas (`fieldOfView >= 350`) within 140 m.
+/// - **Priority 2:** Forward-facing dashcam street photos within 100 m whose
+///   heading aligns within `±60°` of the maneuver's `approachBearing`.
+/// - **Never overwrites** usable images already returned by P5 backend.
+/// - Zero API key required; serves JPEGs via `cdn.kartaview.org/pr:sharp/<b64url>`
+///   with full CORS support (`ACAO: *`).
 class LandmarkPhotoEnrichmentService {
   LandmarkPhotoEnrichmentService({
     http.Client? client,
-    this.timeout = const Duration(seconds: 6),
-    this.maxManeuversPerRoute = 16,
-    this.minSpacingMeters = 120,
+    this.timeout = const Duration(seconds: 7),
+    this.maxManeuversPerRoute = 12,
+    this.minSpacingMeters = 150,
     this.batchSize = 4,
-    this.enableBundledCatalog = true,
+    this.max360RadiusMeters = 140,
+    this.maxDashcamRadiusMeters = 100,
+    this.maxHeadingDiffDeg = 60,
   }) : _client = client ?? http.Client();
 
   final http.Client _client;
@@ -47,181 +60,51 @@ class LandmarkPhotoEnrichmentService {
   final int maxManeuversPerRoute;
   final double minSpacingMeters;
   final int batchSize;
-  final bool enableBundledCatalog;
+  final double max360RadiusMeters;
+  final double maxDashcamRadiusMeters;
+  final double maxHeadingDiffDeg;
 
-  final Map<String, LandmarkImageInfo?> _gridCache = {};
-  final Map<String, Future<({LandmarkImageInfo image, String landmarkName})?>>
-      _inFlightGrid = {};
-
-  /// Real CC-BY-SA HCMC landmark photos bundled locally under `assets/images/landmarks/`.
-  static const List<_BundledLandmarkEntry> _bundledHcmcLandmarks = [
-    _BundledLandmarkEntry(
-      id: 'ben_thanh_market',
-      nameVi: 'Chợ Bến Thành',
-      assetPath: 'assets/images/landmarks/ben_thanh_market.jpg',
-      location: GeoPoint(latitude: 10.7725, longitude: 106.6980),
-      attribution: '© Wikipedia · CC BY-SA (offline)',
-      radiusMeters: 300,
-    ),
-    _BundledLandmarkEntry(
-      id: 'quach_thi_trang',
-      nameVi: 'Công trường Quách Thị Trang',
-      assetPath: 'assets/images/landmarks/quach_thi_trang.jpg',
-      location: GeoPoint(latitude: 10.7718, longitude: 106.6976),
-      attribution: '© Wikipedia · CC BY-SA (offline)',
-      radiusMeters: 250,
-    ),
-    _BundledLandmarkEntry(
-      id: 'bv_saigon_le_loi',
-      nameVi: 'Bệnh viện Đa khoa Sài Gòn · Lê Lợi',
-      assetPath: 'assets/images/landmarks/bv_saigon_le_loi.jpg',
-      location: GeoPoint(latitude: 10.7729, longitude: 106.6997),
-      attribution: '© Wikipedia · CC BY-SA (offline)',
-      radiusMeters: 250,
-    ),
-    _BundledLandmarkEntry(
-      id: 'bao_tang_tphcm',
-      nameVi: 'Bảo tàng Thành phố Hồ Chí Minh',
-      assetPath: 'assets/images/landmarks/bao_tang_tphcm.jpg',
-      location: GeoPoint(latitude: 10.7760, longitude: 106.6997),
-      attribution: '© Wikipedia · CC BY-SA (offline)',
-      radiusMeters: 350,
-    ),
-    _BundledLandmarkEntry(
-      id: 'nha_hat_ben_thanh',
-      nameVi: 'Nhà hát Bến Thành',
-      assetPath: 'assets/images/landmarks/nha_hat_ben_thanh.jpg',
-      location: GeoPoint(latitude: 10.7769, longitude: 106.7009),
-      attribution: '© Wikipedia · CC BY-SA (offline)',
-      radiusMeters: 350,
-    ),
-    _BundledLandmarkEntry(
-      id: 'landmark_81',
-      nameVi: 'Landmark 81 · Cầu Sài Gòn',
-      assetPath: 'assets/images/landmarks/landmark_81.jpg',
-      location: GeoPoint(latitude: 10.7950, longitude: 106.7218),
-      attribution: '© Wikipedia · CC BY-SA (offline)',
-      radiusMeters: 650,
-    ),
-    _BundledLandmarkEntry(
-      id: 'nguyen_thi_minh_khai',
-      nameVi: 'Nguyễn Thị Minh Khai · Bình Thạnh',
-      assetPath: 'assets/images/landmarks/nguyen_thi_minh_khai.jpg',
-      location: GeoPoint(latitude: 10.7925, longitude: 106.7071),
-      attribution: '© Wikimedia Commons (offline)',
-      radiusMeters: 450,
-    ),
-    _BundledLandmarkEntry(
-      id: 'metro_line1_xalo',
-      nameVi: 'Ga Thủ Đức · Xa lộ Hà Nội',
-      assetPath: 'assets/images/landmarks/metro_line1_xalo.jpg',
-      location: GeoPoint(latitude: 10.8461, longitude: 106.7720),
-      attribution: '© Wikimedia Commons (offline)',
-      radiusMeters: 500,
-    ),
-    _BundledLandmarkEntry(
-      id: 'to_hien_thanh_q10',
-      nameVi: 'Tô Hiến Thành · Quận 10',
-      assetPath: 'assets/images/landmarks/to_hien_thanh_q10.jpg',
-      location: GeoPoint(latitude: 10.7726, longitude: 106.6602),
-      attribution: '© Wikimedia Commons (offline)',
-      radiusMeters: 400,
-    ),
-    _BundledLandmarkEntry(
-      id: 'dhqg_thu_duc',
-      nameVi: 'Nhà Văn Hóa Sinh Viên · ĐHQG TP.HCM',
-      assetPath: 'assets/images/landmarks/dhqg_thu_duc.jpg',
-      location: GeoPoint(latitude: 10.8780, longitude: 106.8030),
-      attribution: '© Wikimedia Commons (offline)',
-      radiusMeters: 650,
-    ),
-  ];
-
-  static const _rejectedExtensions = [
-    '.svg',
-    '.gif',
-    '.pdf',
-    '.tif',
-    '.tiff',
-    '.ogg',
-    '.webm',
-  ];
-  static const _rejectedKeywords = [
-    'logo',
-    'flag',
-    'coat',
-    'map',
-    'diagram',
-    'symbol',
-    'seal',
-    'emblem',
-    'blank',
-    'inside',
-    'interior',
-    'portrait',
-    'aero space',
-    'bus',
-    'học sinh',
-    'icon',
-    'stamp',
-    'coin',
-    'ticket',
-  ];
+  final Map<String, List<_KartaViewCandidate>> _gridCache = {};
+  final Map<String, Future<List<_KartaViewCandidate>>> _inFlightGrid = {};
 
   Map<String, String>? get _headers =>
       kIsWeb ? null : const {'User-Agent': 'StreetEyeMobile/1.0 (HCMUT CO3043)'};
 
   String _gridKey(GeoPoint pt) =>
-      '${pt.latitude.toStringAsFixed(3)}_${pt.longitude.toStringAsFixed(3)}';
+      '${pt.latitude.toStringAsFixed(4)}_${pt.longitude.toStringAsFixed(4)}';
 
-  /// Returns an enriched copy of [existingCues] where key turns missing photos
-  /// gain bundled HCMC assets (instant, offline-safe) or live Wikimedia photos.
-  ///
-  /// When [onBatchUpdate] is provided, emits progressive merged snapshots after
-  /// bundled matching and after each online batch so thumbnails stream in fast.
+  /// Wraps a raw `storageXX.openstreetcam.org` URL inside KartaView's CORS-enabled
+  /// CDN proxy (`https://cdn.kartaview.org/pr:sharp/<base64url-without-padding>`).
+  static String buildCdnUrl(String rawStorageUrl) {
+    final trimmed = rawStorageUrl.trim();
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.host == 'cdn.kartaview.org') {
+      return trimmed;
+    }
+    final encoded =
+        base64Url.encode(utf8.encode(trimmed)).replaceAll('=', '');
+    return 'https://cdn.kartaview.org/pr:sharp/$encoded';
+  }
+
+  /// Enriches [existingCues] with genuine road-level / 360° street photos.
+  /// Streams partial updates via [onBatchUpdate] after each batch completes.
   Future<List<EnrichedTurnCue>> enrichRouteCues({
     required PlannedRouteOption route,
     required List<EnrichedTurnCue> existingCues,
     bool isOffline = false,
     void Function(List<EnrichedTurnCue> partial)? onBatchUpdate,
   }) async {
-    if (route.maneuvers.isEmpty) return existingCues;
+    if (isOffline || route.maneuvers.isEmpty) return existingCues;
 
     final now = DateTime.now().toUtc();
     final cueById = <String, EnrichedTurnCue>{
       for (final c in existingCues) c.maneuverId: c,
     };
 
-    final foundById =
-        <String, ({LandmarkImageInfo image, String landmarkName})>{};
-
-    // Pass 1: instant bundled local HCMC landmarks (works offline & online!)
-    if (enableBundledCatalog) {
-      for (final m in route.maneuvers) {
-        final existing = cueById[m.maneuverId];
-        if (existing != null &&
-            existing.selectUsableImage(isOffline: false, now: now) != null) {
-          continue;
-        }
-        final bundled = _matchBundledLandmark(m.location, now);
-        if (bundled != null) {
-          foundById[m.maneuverId] = bundled;
-        }
-      }
-      if (foundById.isNotEmpty && onBatchUpdate != null) {
-        onBatchUpdate(_mergeResults(route, existingCues, foundById, now));
-      }
-    }
-
-    if (isOffline) {
-      return _mergeResults(route, existingCues, foundById, now);
-    }
-
-    // Pass 2: online Wikimedia / vi.wikipedia GeoSearch for remaining key turns
     final selected = selectKeyManeuvers(route.maneuvers);
     final toFetch = <RouteManeuver>[];
     for (final m in selected) {
-      if (foundById.containsKey(m.maneuverId)) continue;
       final existing = cueById[m.maneuverId];
       if (existing != null &&
           existing.selectUsableImage(isOffline: false, now: now) != null) {
@@ -230,6 +113,7 @@ class LandmarkPhotoEnrichmentService {
       toFetch.add(m);
     }
 
+    final foundById = <String, LandmarkImageInfo>{};
     for (var i = 0; i < toFetch.length; i += batchSize) {
       final batch = toFetch.sublist(
         i,
@@ -237,9 +121,14 @@ class LandmarkPhotoEnrichmentService {
       );
       var batchFoundAny = false;
       await Future.wait(batch.map((m) async {
-        final result = await _lookupLandmarkPhoto(m.location);
-        if (result != null) {
-          foundById[m.maneuverId] = result;
+        final candidates = await _fetchCandidates(m.location);
+        final best = _selectBestStreetPhoto(
+          candidates,
+          maneuver: m,
+          now: now,
+        );
+        if (best != null) {
+          foundById[m.maneuverId] = best;
           batchFoundAny = true;
         }
       }));
@@ -254,7 +143,7 @@ class LandmarkPhotoEnrichmentService {
   List<EnrichedTurnCue> _mergeResults(
     PlannedRouteOption route,
     List<EnrichedTurnCue> existingCues,
-    Map<String, ({LandmarkImageInfo image, String landmarkName})> foundById,
+    Map<String, LandmarkImageInfo> foundById,
     DateTime now,
   ) {
     final updated = <EnrichedTurnCue>[];
@@ -265,9 +154,10 @@ class LandmarkPhotoEnrichmentService {
       final found = foundById[cue.maneuverId];
       if (found != null &&
           cue.selectUsableImage(isOffline: false, now: now) == null) {
+        // Keep clean road/turn name — never inject unrelated landmark titles.
         updated.add(EnrichedTurnCue(
           maneuverId: cue.maneuverId,
-          landmarkNameVi: found.landmarkName,
+          landmarkNameVi: cue.roadName ?? cue.landmarkNameVi,
           instructionVi: cue.instructionVi,
           location: cue.location,
           approachBearing: cue.approachBearing,
@@ -276,11 +166,8 @@ class LandmarkPhotoEnrichmentService {
           cueId: cue.cueId,
           landmarkId: cue.landmarkId,
           roadName: cue.roadName,
-          images: [found.image],
+          images: [found],
         ));
-      } else if (cue.selectUsableImage(isOffline: false, now: now) == null &&
-          _isQ10PilotIntersection(cue.location)) {
-        updated.add(_withQ10Fallback(cue, now));
       } else {
         updated.add(cue);
       }
@@ -292,26 +179,13 @@ class LandmarkPhotoEnrichmentService {
       if (found != null) {
         updated.add(EnrichedTurnCue(
           maneuverId: m.maneuverId,
-          landmarkNameVi: found.landmarkName,
+          landmarkNameVi: m.roadName ?? m.instructionVi,
           instructionVi: m.instructionVi,
           location: m.location,
           approachBearing: m.approachBearing ?? 0,
           exitBearing: m.exitBearing,
           roadName: m.roadName,
-          images: [found.image],
-        ));
-      } else if (_isQ10PilotIntersection(m.location)) {
-        updated.add(_withQ10Fallback(
-          EnrichedTurnCue(
-            maneuverId: m.maneuverId,
-            landmarkNameVi: m.roadName ?? m.direction.labelVi,
-            instructionVi: m.instructionVi,
-            location: m.location,
-            approachBearing: m.approachBearing ?? 0,
-            exitBearing: m.exitBearing,
-            roadName: m.roadName,
-          ),
-          now,
+          images: [found],
         ));
       }
     }
@@ -319,40 +193,114 @@ class LandmarkPhotoEnrichmentService {
     return updated;
   }
 
-  ({LandmarkImageInfo image, String landmarkName})? _matchBundledLandmark(
-    GeoPoint point,
-    DateTime now,
-  ) {
-    _BundledLandmarkEntry? best;
-    var bestDist = double.infinity;
-    for (final entry in _bundledHcmcLandmarks) {
-      final d = GeofenceEngine.haversineMeters(
-        point.latitude,
-        point.longitude,
-        entry.location.latitude,
-        entry.location.longitude,
+  LandmarkImageInfo? _selectBestStreetPhoto(
+    List<_KartaViewCandidate> rawCandidates, {
+    required RouteManeuver maneuver,
+    required DateTime now,
+  }) {
+    if (rawCandidates.isEmpty) return null;
+
+    final scored360 = <_KartaViewCandidate>[];
+    final scoredDashcam = <({_KartaViewCandidate candidate, double headingDiff})>[];
+
+    for (final c in rawCandidates) {
+      final rawUrl = c.lowThumbUrl ?? c.procUrl;
+      if (rawUrl == null || rawUrl.isEmpty) continue;
+
+      final dist = GeofenceEngine.haversineMeters(
+        maneuver.location.latitude,
+        maneuver.location.longitude,
+        c.location.latitude,
+        c.location.longitude,
       );
-      if (d <= entry.radiusMeters && d < bestDist) {
-        bestDist = d;
-        best = entry;
+
+      if (c.is360) {
+        if (dist <= max360RadiusMeters) {
+          scored360.add(c);
+        }
+        continue;
+      }
+
+      // Regular dashcam: strict radius + heading alignment against maneuver approachBearing
+      if (dist > maxDashcamRadiusMeters || c.heading == null) continue;
+      final diff = maneuver.approachBearing != null
+          ? GeofenceEngine.angularDifference(c.heading!, maneuver.approachBearing!)
+          : 0.0;
+      if (diff <= maxHeadingDiffDeg) {
+        scoredDashcam.add((candidate: c, headingDiff: diff));
       }
     }
-    if (best == null) return null;
-    return (
-      image: LandmarkImageInfo(
-        imageId: 'asset::${best.id}',
-        source: LandmarkImageSource.teamSeed,
-        url: 'asset://${best.assetPath}',
-        attribution: best.attribution,
-        urlExpiresAt: now.add(const Duration(hours: 24)),
-        offlineAllowed: true,
-      ),
-      landmarkName: best.nameVi,
+
+    if (scored360.isNotEmpty) {
+      scored360.sort((a, b) {
+        final da = GeofenceEngine.haversineMeters(
+          maneuver.location.latitude,
+          maneuver.location.longitude,
+          a.location.latitude,
+          a.location.longitude,
+        );
+        final db = GeofenceEngine.haversineMeters(
+          maneuver.location.latitude,
+          maneuver.location.longitude,
+          b.location.latitude,
+          b.location.longitude,
+        );
+        final distCmp = da.compareTo(db);
+        if (distCmp.abs() > 0 && (da - db).abs() > 25) return distCmp;
+        final ta = a.shotDate?.millisecondsSinceEpoch ?? 0;
+        final tb = b.shotDate?.millisecondsSinceEpoch ?? 0;
+        return tb.compareTo(ta);
+      });
+      return _toImageInfo(scored360.first, now);
+    }
+
+    if (scoredDashcam.isNotEmpty) {
+      scoredDashcam.sort((a, b) {
+        final da = GeofenceEngine.haversineMeters(
+          maneuver.location.latitude,
+          maneuver.location.longitude,
+          a.candidate.location.latitude,
+          a.candidate.location.longitude,
+        );
+        final db = GeofenceEngine.haversineMeters(
+          maneuver.location.latitude,
+          maneuver.location.longitude,
+          b.candidate.location.latitude,
+          b.candidate.location.longitude,
+        );
+        final scoreA = da + a.headingDiff * 1.2;
+        final scoreB = db + b.headingDiff * 1.2;
+        return scoreA.compareTo(scoreB);
+      });
+      return _toImageInfo(scoredDashcam.first.candidate, now);
+    }
+
+    return null;
+  }
+
+  static LandmarkImageInfo _toImageInfo(_KartaViewCandidate c, DateTime now) {
+    final fastRaw = c.lowThumbUrl ?? c.procUrl!;
+    final cdnFast = buildCdnUrl(fastRaw);
+    final cdnFull = (c.procUrl != null && c.procUrl!.isNotEmpty)
+        ? buildCdnUrl(c.procUrl!)
+        : null;
+    return LandmarkImageInfo(
+      imageId: 'kartaview::${c.id}',
+      source: LandmarkImageSource.kartaview,
+      url: cdnFast,
+      fullResUrl: cdnFull,
+      isPanorama360: c.is360,
+      compassAngle: c.heading,
+      attribution: c.is360
+          ? '© KartaView 360° · Street View'
+          : '© KartaView · Ảnh mặt đường',
+      urlExpiresAt: now.add(const Duration(hours: 6)),
+      offlineAllowed: false,
     );
   }
 
   /// Picks up to [maxManeuversPerRoute] representative maneuvers, always
-  /// including the final (destination) maneuver and spacing turns >= [minSpacingMeters].
+  /// including the final destination maneuver and spacing turns >= [minSpacingMeters].
   List<RouteManeuver> selectKeyManeuvers(List<RouteManeuver> maneuvers) {
     if (maneuvers.isEmpty) return const [];
     if (maneuvers.length <= maxManeuversPerRoute) return List.of(maneuvers);
@@ -403,220 +351,96 @@ class LandmarkPhotoEnrichmentService {
     return chosen;
   }
 
-  Future<({LandmarkImageInfo image, String landmarkName})?> _lookupLandmarkPhoto(
-    GeoPoint point,
-  ) {
+  Future<List<_KartaViewCandidate>> _fetchCandidates(GeoPoint point) {
     final key = _gridKey(point);
-    if (_gridCache.containsKey(key)) {
-      final cached = _gridCache[key];
-      if (cached == null) return Future.value(null);
-      return Future.value(
-        (image: cached, landmarkName: _nameFromImageId(cached.imageId)),
-      );
-    }
+    final cached = _gridCache[key];
+    if (cached != null) return Future.value(cached);
     final inFlight = _inFlightGrid[key];
     if (inFlight != null) return inFlight;
 
     final future = () async {
-      final wikiResult = await _queryViWikipedia(point);
-      if (wikiResult != null) {
-        _gridCache[key] = wikiResult.image;
-        return wikiResult;
+      try {
+        final uri = Uri.https('api.kartaview.org', '/2.0/photo/', {
+          'lat': point.latitude.toStringAsFixed(6),
+          'lng': point.longitude.toStringAsFixed(6),
+          'radius': max360RadiusMeters.round().toString(),
+        });
+        final resp = await _client.get(uri, headers: _headers).timeout(timeout);
+        if (resp.statusCode != 200) {
+          _gridCache[key] = const [];
+          return const <_KartaViewCandidate>[];
+        }
+        final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+        final parsed = _parseKartaViewResponse(decoded, point);
+        _gridCache[key] = parsed;
+        return parsed;
+      } on Object {
+        _gridCache[key] = const [];
+        return const <_KartaViewCandidate>[];
       }
-
-      final commonsResult = await _queryWikimediaCommons(point);
-      _gridCache[key] = commonsResult?.image;
-      return commonsResult;
     }();
     _inFlightGrid[key] = future;
     return future.whenComplete(() => _inFlightGrid.remove(key));
   }
 
-  Future<({LandmarkImageInfo image, String landmarkName})?> _queryViWikipedia(
-    GeoPoint point,
-  ) async {
-    try {
-      final uri = Uri.https('vi.wikipedia.org', '/w/api.php', {
-        'action': 'query',
-        'generator': 'geosearch',
-        'ggscoord':
-            '${point.latitude.toStringAsFixed(5)}|${point.longitude.toStringAsFixed(5)}',
-        'ggsradius': '350',
-        'ggslimit': '4',
-        'prop': 'pageimages',
-        'pithumbsize': '640',
-        'format': 'json',
-        'origin': '*',
-      });
-      final resp = await _client.get(uri, headers: _headers).timeout(timeout);
-      if (resp.statusCode != 200) return null;
+  static List<_KartaViewCandidate> _parseKartaViewResponse(
+    Object? raw,
+    GeoPoint origin,
+  ) {
+    if (raw is! Map || raw['result'] is! Map) return const [];
+    final data = (raw['result'] as Map)['data'];
+    if (data is! List) return const [];
 
-      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
-      if (decoded is! Map || decoded['query'] is! Map) return null;
-      final pages = (decoded['query'] as Map)['pages'];
-      if (pages is! Map) return null;
+    final out = <_KartaViewCandidate>[];
+    for (final entry in data) {
+      if (entry is! Map) continue;
+      final id = entry['id']?.toString().trim() ?? '';
+      if (id.isEmpty) continue;
 
-      final ordered = pages.values.whereType<Map>().toList()
-        ..sort((a, b) =>
-            ((a['index'] as num?) ?? 999).compareTo((b['index'] as num?) ?? 999));
+      final lat = _parseDouble(entry['lat']);
+      final lng = _parseDouble(entry['lng']);
+      if (lat == null || lng == null) continue;
 
-      for (final page in ordered) {
-        final title = page['title']?.toString().trim() ?? '';
-        final thumb = page['thumbnail'];
-        if (title.isEmpty || thumb is! Map) continue;
-        final src = thumb['source']?.toString().trim() ?? '';
-        if (src.isEmpty || !_isAcceptableUrl(src, title)) continue;
-
-        final now = DateTime.now().toUtc();
-        return (
-          image: LandmarkImageInfo(
-            imageId: 'wiki::$title',
-            source: LandmarkImageSource.teamSeed,
-            url: src,
-            attribution: '© Wikipedia · CC BY-SA',
-            urlExpiresAt: now.add(const Duration(hours: 6)),
-            offlineAllowed: false,
-          ),
-          landmarkName: title,
-        );
+      final fov = _parseDouble(entry['fieldOfView'])?.round() ?? 0;
+      final heading = _parseDouble(entry['heading']);
+      final lth = entry['fileurlLTh']?.toString().trim();
+      final proc = entry['fileurlProc']?.toString().trim();
+      if ((lth == null || lth.isEmpty) && (proc == null || proc.isEmpty)) {
+        continue;
       }
-    } on Object {
-      // Non-fatal: fall through to Commons / text fallback.
-    }
-    return null;
-  }
 
-  Future<({LandmarkImageInfo image, String landmarkName})?> _queryWikimediaCommons(
-    GeoPoint point,
-  ) async {
-    try {
-      final uri = Uri.https('commons.wikimedia.org', '/w/api.php', {
-        'action': 'query',
-        'generator': 'geosearch',
-        'ggscoord':
-            '${point.latitude.toStringAsFixed(5)}|${point.longitude.toStringAsFixed(5)}',
-        'ggsradius': '250',
-        'ggsnamespace': '6',
-        'ggslimit': '5',
-        'prop': 'imageinfo',
-        'iiprop': 'url|mime',
-        'iiurlwidth': '640',
-        'format': 'json',
-        'origin': '*',
-      });
-      final resp = await _client.get(uri, headers: _headers).timeout(timeout);
-      if (resp.statusCode != 200) return null;
-
-      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
-      if (decoded is! Map || decoded['query'] is! Map) return null;
-      final pages = (decoded['query'] as Map)['pages'];
-      if (pages is! Map) return null;
-
-      final ordered = pages.values.whereType<Map>().toList()
-        ..sort((a, b) =>
-            ((a['index'] as num?) ?? 999).compareTo((b['index'] as num?) ?? 999));
-
-      for (final page in ordered) {
-        final rawTitle = page['title']?.toString().trim() ?? '';
-        final infos = page['imageinfo'];
-        if (rawTitle.isEmpty || infos is! List || infos.isEmpty) continue;
-        final info = infos.first;
-        if (info is! Map) continue;
-
-        final mime = info['mime']?.toString().toLowerCase() ?? '';
-        if (mime != 'image/jpeg' && mime != 'image/webp') continue;
-
-        final thumbUrl =
-            (info['thumburl'] ?? info['url'])?.toString().trim() ?? '';
-        if (thumbUrl.isEmpty || !_isAcceptableUrl(thumbUrl, rawTitle)) continue;
-
-        final cleanedTitle = cleanCommonsTitle(rawTitle);
-        final now = DateTime.now().toUtc();
-        return (
-          image: LandmarkImageInfo(
-            imageId: 'commons::$cleanedTitle',
-            source: LandmarkImageSource.teamSeed,
-            url: thumbUrl,
-            attribution: '© Wikimedia Commons',
-            urlExpiresAt: now.add(const Duration(hours: 6)),
-            offlineAllowed: false,
-          ),
-          landmarkName: cleanedTitle,
-        );
+      DateTime? shotDate;
+      final rawDate = entry['shotDate']?.toString().trim();
+      if (rawDate != null && rawDate.isNotEmpty) {
+        shotDate = DateTime.tryParse(rawDate.replaceFirst(' ', 'T'));
       }
-    } on Object {
-      // Non-fatal: gracefully leave maneuver without photo.
-    }
-    return null;
-  }
 
-  static bool _isAcceptableUrl(String url, String title) {
-    final uri = Uri.tryParse(url);
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      return false;
-    }
-    final pathLower = uri.path.toLowerCase();
-    for (final ext in _rejectedExtensions) {
-      if (pathLower.endsWith(ext)) return false;
-    }
-    final isPhotoExt = pathLower.endsWith('.jpg') ||
-        pathLower.endsWith('.jpeg') ||
-        pathLower.endsWith('.webp');
-    if (!isPhotoExt) return false;
-
-    final combined = '$title ${uri.path}'.toLowerCase();
-    for (final kw in _rejectedKeywords) {
-      if (combined.contains(kw)) return false;
-    }
-    return true;
-  }
-
-  static String cleanCommonsTitle(String rawTitle) {
-    var s = rawTitle.trim();
-    if (s.toLowerCase().startsWith('file:')) {
-      s = s.substring(5);
-    }
-    s = s.replaceAll(RegExp(r'\.(jpg|jpeg|webp|png)$', caseSensitive: false), '');
-    s = s.replaceAll(RegExp(r'\s*-\s*panoramio\s*$', caseSensitive: false), '');
-    s = s.replaceAll(RegExp(r'\s*\(\d{4,}\)\s*$'), '');
-    s = s.replaceAll('_', ' ').replaceAll(RegExp(r'\s{2,}'), ' ').trim();
-    return s.isEmpty ? 'Ảnh mốc đường phố' : s;
-  }
-
-  static String _nameFromImageId(String imageId) {
-    final idx = imageId.indexOf('::');
-    return idx >= 0 ? imageId.substring(idx + 2) : imageId;
-  }
-
-  static bool _isQ10PilotIntersection(GeoPoint p) =>
-      p.latitude >= 10.7695 &&
-      p.latitude <= 10.7715 &&
-      p.longitude >= 106.6590 &&
-      p.longitude <= 106.6612;
-
-  static EnrichedTurnCue _withQ10Fallback(EnrichedTurnCue cue, DateTime now) =>
-      EnrichedTurnCue(
-        maneuverId: cue.maneuverId,
-        landmarkNameVi: 'Cây xăng Petrolimex bên phải',
-        instructionVi: cue.instructionVi,
-        location: cue.location,
-        approachBearing: cue.approachBearing,
-        exitBearing: cue.exitBearing,
-        bearingToleranceDeg: cue.bearingToleranceDeg,
-        cueId: cue.cueId,
-        landmarkId: cue.landmarkId,
-        roadName: cue.roadName,
-        images: [
-          LandmarkImageInfo(
-            imageId: 'asset::q10-petrolimex',
-            source: LandmarkImageSource.localDemo,
-            url: 'asset://assets/images/landmark_petrolimex_q10.png',
-            attribution: '© Ảnh mốc mẫu Q10',
-            urlExpiresAt: now.add(const Duration(hours: 24)),
-            offlineAllowed: true,
-          ),
-        ],
+      final dist = GeofenceEngine.haversineMeters(
+        origin.latitude,
+        origin.longitude,
+        lat,
+        lng,
       );
+
+      out.add(_KartaViewCandidate(
+        id: id,
+        location: GeoPoint(latitude: lat, longitude: lng),
+        fieldOfView: fov,
+        heading: heading,
+        lowThumbUrl: (lth != null && lth.isNotEmpty) ? lth : null,
+        procUrl: (proc != null && proc.isNotEmpty) ? proc : null,
+        shotDate: shotDate,
+        distanceMeters: dist,
+      ));
+    }
+    return out;
+  }
+
+  static double? _parseDouble(Object? raw) {
+    if (raw is num) return raw.toDouble();
+    if (raw is String) return double.tryParse(raw.trim());
+    return null;
+  }
 
   void close() => _client.close();
 }
