@@ -13,6 +13,8 @@ class StreetEyeEnv {
     this.osrmBaseUrl = defaultOsrmBaseUrl,
     this.tileUrlTemplate = defaultTileUrlTemplate,
     this.devAccessToken = defaultDevAccessToken,
+    this.supabaseUrl = defaultSupabaseUrl,
+    this.supabaseAnonKey = defaultSupabaseAnonKey,
   });
 
   static const String defaultApiBaseUrl = String.fromEnvironment(
@@ -53,6 +55,16 @@ class StreetEyeEnv {
     defaultValue: '',
   );
 
+  static const String defaultSupabaseUrl = String.fromEnvironment(
+    'STREETEYE_SUPABASE_URL',
+    defaultValue: '',
+  );
+
+  static const String defaultSupabaseAnonKey = String.fromEnvironment(
+    'STREETEYE_SUPABASE_ANON_KEY',
+    defaultValue: '',
+  );
+
   final String apiBaseUrl;
   final String dataMode;
   final bool useMockData;
@@ -60,6 +72,11 @@ class StreetEyeEnv {
   final String osrmBaseUrl;
   final String tileUrlTemplate;
   final String devAccessToken;
+  final String supabaseUrl;
+  final String supabaseAnonKey;
+
+  bool get hasSupabaseAnonConfig =>
+      supabaseUrl.trim().isNotEmpty && supabaseAnonKey.trim().isNotEmpty;
 
   static StreetEyeEnv fromEnvironment() => StreetEyeEnv(
         devSimulationEnabled: defaultDevSimulationEnabled,

@@ -137,6 +137,14 @@ class MockStreetEyeCatalogAdapter implements StreetEyeCatalogAdapter {
       status: 'active',
       roadRef: 'Lý Thường Kiệt',
       confidenceScore: 84,
+      photos: [
+        HazardEvidencePhoto(
+          reportId: 'mock-q10-pothole-1',
+          photoNo: 1,
+          url: 'asset://assets/images/hazard_pothole_hcmc.png',
+          caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+        ),
+      ],
     ),
     const EnrichedHazard(
       id: 'mock-q10-roadwork-1',
@@ -147,6 +155,14 @@ class MockStreetEyeCatalogAdapter implements StreetEyeCatalogAdapter {
       status: 'pending',
       warningLabel: 'unverified',
       roadRef: 'Tô Hiến Thành',
+      photos: [
+        HazardEvidencePhoto(
+          reportId: 'mock-q10-roadwork-1',
+          photoNo: 1,
+          url: 'asset://assets/images/hazard_roadwork_hcmc.png',
+          caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+        ),
+      ],
     ),
     const EnrichedHazard(
       id: 'mock-q10-flood-1',
@@ -157,6 +173,14 @@ class MockStreetEyeCatalogAdapter implements StreetEyeCatalogAdapter {
       status: 'active',
       roadRef: 'Thành Thái',
       confidenceScore: 78,
+      photos: [
+        HazardEvidencePhoto(
+          reportId: 'mock-q10-flood-1',
+          photoNo: 1,
+          url: 'asset://assets/images/hazard_flood_hcmc.png',
+          caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+        ),
+      ],
     ),
   ];
 
@@ -170,6 +194,14 @@ class MockStreetEyeCatalogAdapter implements StreetEyeCatalogAdapter {
       status: 'active',
       roadRef: '3 Tháng 2',
       confidenceScore: 72,
+      photos: [
+        HazardEvidencePhoto(
+          reportId: 'mock-q10-alt-pothole-1',
+          photoNo: 1,
+          url: 'asset://assets/images/hazard_pothole_hcmc.png',
+          caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+        ),
+      ],
     ),
   ];
 
@@ -183,6 +215,14 @@ class MockStreetEyeCatalogAdapter implements StreetEyeCatalogAdapter {
       status: 'active',
       roadRef: 'Đường nội khu ĐHQG',
       confidenceScore: 75,
+      photos: [
+        HazardEvidencePhoto(
+          reportId: 'mock-dhqg-pothole-1',
+          photoNo: 1,
+          url: 'asset://assets/images/hazard_pothole_hcmc.png',
+          caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+        ),
+      ],
     ),
     const EnrichedHazard(
       id: 'mock-dhqg-roadwork-1',
@@ -193,6 +233,14 @@ class MockStreetEyeCatalogAdapter implements StreetEyeCatalogAdapter {
       status: 'pending',
       warningLabel: 'unverified',
       roadRef: 'Khu đô thị ĐHQG',
+      photos: [
+        HazardEvidencePhoto(
+          reportId: 'mock-dhqg-roadwork-1',
+          photoNo: 1,
+          url: 'asset://assets/images/hazard_roadwork_hcmc.png',
+          caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+        ),
+      ],
     ),
   ];
 

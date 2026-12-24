@@ -105,6 +105,7 @@ class _StreetEyeAppShellState extends State<StreetEyeAppShell> {
             }
           },
           child: Scaffold(
+            resizeToAvoidBottomInset: !isNavigating,
             body: isNavigating
                 ? findRouteBody
                 : IndexedStack(

@@ -26,8 +26,13 @@ class StreetEyeMapView extends StatefulWidget {
     this.alternativeRoute,
     this.destination,
     this.selectedMapPin,
+    this.focusedPoint,
+    this.focusVersion = 0,
+    this.focusedLabel,
     this.hazards = const [],
     this.followUser = false,
+    this.autoFitRouteBounds = true,
+    this.attributionBottomPadding = 4.0,
     this.fitBoundsPadding = const EdgeInsets.fromLTRB(36, 110, 36, 260),
     this.cameraResetVersion = 0,
     this.onUserPan,
@@ -45,8 +50,16 @@ class StreetEyeMapView extends StatefulWidget {
   final PlannedRouteOption? alternativeRoute;
   final DestinationPlace? destination;
   final GeoPoint? selectedMapPin;
+  final GeoPoint? focusedPoint;
+  final int focusVersion;
+  final String? focusedLabel;
   final List<EnrichedHazard> hazards;
   final bool followUser;
+
+  /// When `false` (e.g. during Active Navigation), the map never auto-zooms out
+  /// to fit the entire route on rebuild or user interaction.
+  final bool autoFitRouteBounds;
+  final double attributionBottomPadding;
   final EdgeInsets fitBoundsPadding;
 
   /// Incrementing this counter triggers camera re-fit or recenter smoothly.
@@ -81,7 +94,14 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
     final routeRev = widget.primaryRoute?.routeRevision;
     final routeChanged = routeRev != null && routeRev != _lastFittedRouteRevision;
 
-    if (!widget.followUser && routeChanged) {
+    if (widget.focusVersion != oldWidget.focusVersion &&
+        widget.focusedPoint != null) {
+      final p = widget.focusedPoint!;
+      _mapController.move(LatLng(p.latitude, p.longitude), 17.0);
+      return;
+    }
+
+    if (widget.autoFitRouteBounds && !widget.followUser && routeChanged) {
       _fitPrimaryRoute();
       return;
     }
@@ -89,7 +109,7 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
     if (widget.cameraResetVersion != oldWidget.cameraResetVersion) {
       if (widget.followUser && widget.userLocation != null) {
         _moveToUser(zoom: 17.0);
-      } else if (widget.primaryRoute != null) {
+      } else if (widget.autoFitRouteBounds && widget.primaryRoute != null) {
         _fitPrimaryRoute();
       } else if (widget.userLocation != null) {
         _moveToUser(zoom: 16.0);
@@ -100,13 +120,28 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
     if (widget.followUser &&
         widget.userLocation != null &&
         widget.userLocation != oldWidget.userLocation) {
-      _moveToUser(zoom: _currentZoom.clamp(16.2, 18.0));
+      final prev = oldWidget.userLocation;
+      if (prev == null ||
+          const Distance().as(
+                LengthUnit.Meter,
+                LatLng(prev.latitude, prev.longitude),
+                LatLng(
+                  widget.userLocation!.latitude,
+                  widget.userLocation!.longitude,
+                ),
+              ) >=
+              3.0) {
+        _moveToUser(zoom: _currentZoom.clamp(16.2, 18.0));
+      }
     }
   }
 
   void _onMapReady() {
     _mapReady = true;
-    if (widget.primaryRoute != null && !widget.followUser) {
+    _lastFittedRouteRevision = widget.primaryRoute?.routeRevision;
+    if (widget.autoFitRouteBounds &&
+        widget.primaryRoute != null &&
+        !widget.followUser) {
       _fitPrimaryRoute();
     } else if (widget.followUser && widget.userLocation != null) {
       _moveToUser(zoom: 17.0);
@@ -221,6 +256,17 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
           alignment: Alignment.topCenter,
           child: const _SelectedMapPin(),
         ),
+      if (widget.focusedPoint != null)
+        Marker(
+          point: LatLng(
+            widget.focusedPoint!.latitude,
+            widget.focusedPoint!.longitude,
+          ),
+          width: 140,
+          height: 64,
+          alignment: Alignment.center,
+          child: _FocusedPreviewPin(label: widget.focusedLabel),
+        ),
       if (widget.userLocation != null)
         Marker(
           point: LatLng(
@@ -254,8 +300,10 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
         },
         onPositionChanged: (camera, hasGesture) {
           if (hasGesture) widget.onUserPan?.call();
-          if ((camera.zoom - _currentZoom).abs() >= 0.35) {
-            setState(() => _currentZoom = camera.zoom);
+          final zoomDelta = (camera.zoom - _currentZoom).abs();
+          _currentZoom = camera.zoom;
+          if (zoomDelta >= 0.5 && widget.hazards.isNotEmpty) {
+            setState(() {});
           }
           if (hasGesture && widget.onViewportChanged != null) {
             final b = camera.visibleBounds;
@@ -288,7 +336,10 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
           Align(
             alignment: Alignment.bottomLeft,
             child: Padding(
-              padding: const EdgeInsets.only(left: 6, bottom: 4),
+              padding: EdgeInsets.only(
+                left: 6,
+                bottom: widget.attributionBottomPadding,
+              ),
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: StreetEyeColors.surfaceWhite.withValues(alpha: 0.85),
@@ -386,6 +437,59 @@ class _SelectedMapPin extends StatelessWidget {
           color: Color(0x550F172A),
           blurRadius: 8,
           offset: Offset(0, 3),
+        ),
+      ],
+    );
+  }
+}
+
+class _FocusedPreviewPin extends StatelessWidget {
+  const _FocusedPreviewPin({this.label});
+
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (label != null && label!.trim().isNotEmpty)
+          Container(
+            margin: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: StreetEyeColors.navDarkSurface,
+              borderRadius: StreetEyeRadii.pillRadius,
+              boxShadow: StreetEyeShadows.mapPin,
+            ),
+            child: Text(
+              label!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: StreetEyeColors.inkOnDark,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        Container(
+          width: 30,
+          height: 30,
+          decoration: BoxDecoration(
+            color: StreetEyeColors.primaryBlue.withValues(alpha: 0.25),
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Container(
+            width: 16,
+            height: 16,
+            decoration: BoxDecoration(
+              color: StreetEyeColors.navDarkSurface,
+              shape: BoxShape.circle,
+              border: Border.all(color: StreetEyeColors.surfaceWhite, width: 2.5),
+            ),
+          ),
         ),
       ],
     );

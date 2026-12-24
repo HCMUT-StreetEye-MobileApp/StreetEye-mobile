@@ -5,6 +5,7 @@ import 'package:streeteye_test/components/navigation/turn_landmark_card.dart';
 import 'package:streeteye_test/config/streeteye_env.dart';
 import 'package:streeteye_test/models/p1_landmark_models.dart';
 import 'package:streeteye_test/models/p1_route_models.dart';
+import 'package:streeteye_test/screens/active_navigation_screen.dart';
 import 'package:streeteye_test/screens/route_preview_screen.dart';
 import 'package:streeteye_test/services/adapters/route_planner_service.dart';
 import 'package:streeteye_test/services/adapters/streeteye_catalog_adapter.dart';
@@ -199,10 +200,190 @@ void main() {
       expect(find.text('Bắt đầu'), findsOneWidget);
 
       // Tap alternative route -> switches to 17 phút route with 1 hazard.
-      await tester.tap(find.text('Tuyến khác · 17 phút'));
+      final altFinder = find.text('Tuyến khác · 17 phút');
+      await tester.ensureVisible(altFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(altFinder);
       await tester.pumpAndSettle();
       expect(find.text('17 phút'), findsOneWidget);
       expect(find.text('1 điểm nguy hiểm trên tuyến'), findsOneWidget);
+    });
+
+    testWidgets('Steps through maneuvers via Xem từng bước and opens HazardDetailSheet with photo', (tester) async {
+      final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
+      final offlineRoutes = OfflineRouteRepository(
+        api: StreetEyeApi(),
+        store: RouteCacheStore(),
+      );
+      final contributions = ContributionRepository(
+        api: StreetEyeApi(),
+        store: ContributionStore(),
+        sessions: const NoSessionProvider(),
+      );
+      final bumps = BumpRecorder(onBump: contributions.recordBump);
+      final permissions = LocationPermissionController();
+      final landmarkCard = LandmarkCardController();
+
+      final controller = NavigationController(
+        env: env,
+        routePlanner: OsrmRoutePlannerService(
+          osrmBaseUrl: env.osrmBaseUrl,
+          useMockOnly: true,
+        ),
+        catalogAdapter: MockStreetEyeCatalogAdapter(simulatedDelay: Duration.zero),
+        offlineRoutes: offlineRoutes,
+        geofenceEngine: GeofenceEngine(),
+        locationService: LocationService(),
+        audioService: AudioRadarService(),
+        bumpRecorder: bumps,
+        contributions: contributions,
+        permissionController: permissions,
+        landmarkCardController: landmarkCard,
+      );
+      addTearDown(() {
+        controller.dispose();
+        landmarkCard.dispose();
+        permissions.dispose();
+        bumps.dispose();
+        contributions.dispose();
+        offlineRoutes.dispose();
+      });
+
+      await controller.selectDestination(StreetEyePilotData.presets.first);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: StreetEyeTheme.light(),
+          home: Scaffold(
+            body: RoutePreviewScreen(
+              controller: controller,
+              disableNetworkTiles: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Google-Maps-style step preview card
+      await tester.tap(find.text('Xem từng bước'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Bước 1/2'), findsOneWidget);
+      expect(find.textContaining('Rẽ phải vào Tô Hiến Thành'), findsOneWidget);
+
+      // Next step
+      await tester.tap(find.text('Tiếp'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Bước 2/2'), findsOneWidget);
+
+      // Previous step
+      await tester.tap(find.text('Trước'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Bước 1/2'), findsOneWidget);
+
+      // Close back to full route
+      await tester.tap(find.text('Toàn tuyến'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Bước 1/2'), findsNothing);
+
+      // Expand hazards and open photo detail sheet
+      final expandFinder = find.text('Xem danh sách');
+      await tester.ensureVisible(expandFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(expandFinder);
+      await tester.pumpAndSettle();
+      final hazardRowFinder = find.textContaining('Ổ gà · Lý Thường Kiệt');
+      await tester.ensureVisible(hazardRowFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(hazardRowFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Ảnh minh họa hiện trường · mẫu kiểm thử'), findsOneWidget);
+    });
+  });
+
+  group('ActiveNavigationScreen stability widget tests', () {
+    testWidgets('Full-bleed map keeps constant size across audio toggle, landmark expand/collapse, and pan', (tester) async {
+      final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
+      final offlineRoutes = OfflineRouteRepository(
+        api: StreetEyeApi(),
+        store: RouteCacheStore(),
+      );
+      final contributions = ContributionRepository(
+        api: StreetEyeApi(),
+        store: ContributionStore(),
+        sessions: const NoSessionProvider(),
+      );
+      final bumps = BumpRecorder(
+        onBump: contributions.recordBump,
+        openSensor: () => const Stream.empty(),
+      );
+      final permissions = LocationPermissionController();
+      final landmarkCard = LandmarkCardController();
+
+      final controller = NavigationController(
+        env: env,
+        routePlanner: OsrmRoutePlannerService(
+          osrmBaseUrl: env.osrmBaseUrl,
+          useMockOnly: true,
+        ),
+        catalogAdapter: MockStreetEyeCatalogAdapter(simulatedDelay: Duration.zero),
+        offlineRoutes: offlineRoutes,
+        geofenceEngine: GeofenceEngine(),
+        locationService: LocationService(),
+        audioService: AudioRadarService(),
+        bumpRecorder: bumps,
+        contributions: contributions,
+        permissionController: permissions,
+        landmarkCardController: landmarkCard,
+      );
+      addTearDown(() {
+        controller.dispose();
+        landmarkCard.dispose();
+        permissions.dispose();
+        bumps.dispose();
+        contributions.dispose();
+        offlineRoutes.dispose();
+      });
+
+      await controller.selectDestination(StreetEyePilotData.presets.first);
+      await controller.startNavigation(allowWithoutGps: true);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: StreetEyeTheme.light(),
+          home: Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: ActiveNavigationScreen(
+              controller: controller,
+              disableNetworkTiles: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mapFinder = find.byKey(const ValueKey('active-nav-map'));
+      final initialSize = tester.getSize(mapFinder);
+
+      // Toggle audio
+      await tester.tap(find.byIcon(Icons.volume_up_rounded));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(mapFinder), initialSize);
+      expect(controller.audioEnabled, isFalse);
+
+      // Expand & collapse landmark photo banner over the map
+      controller.devSimulateApproachingTurn(withPhoto: true);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.getSize(mapFinder), initialSize);
+
+      controller.devSimulatePassedTurn();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.getSize(mapFinder), initialSize);
+
+      // User pans map -> reveals "Về giữa" button without resizing map
+      controller.onUserPannedMap();
+      await tester.pumpAndSettle();
+      expect(find.text('Về giữa'), findsOneWidget);
+      expect(tester.getSize(mapFinder), initialSize);
     });
   });
 }

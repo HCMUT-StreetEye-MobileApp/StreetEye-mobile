@@ -130,6 +130,8 @@ class RouteManeuver {
     this.approachBearing,
     this.exitBearing,
     this.distanceFromStartMeters = 0,
+    this.segmentDistanceMeters = 0,
+    this.afterTurnDistanceMeters = 0,
   });
 
   final String maneuverId;
@@ -139,6 +141,12 @@ class RouteManeuver {
   final double? approachBearing;
   final double? exitBearing;
   final double distanceFromStartMeters;
+
+  /// Distance traveled from the previous maneuver / trip start to reach this turn.
+  final double segmentDistanceMeters;
+
+  /// Distance traveled along the road immediately after completing this turn.
+  final double afterTurnDistanceMeters;
 
   TurnDirection get direction =>
       TurnDirection.fromBearings(approachBearing, exitBearing);

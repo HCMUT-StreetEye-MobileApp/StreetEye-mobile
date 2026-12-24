@@ -4,12 +4,14 @@ import 'p1_route_models.dart';
 /// Image source matching backend `schemas.ts` `LandmarkImage.image_source`.
 enum LandmarkImageSource {
   mapillary,
+  kartaview,
   teamSeed,
   localDemo,
   unknown;
 
   static LandmarkImageSource parse(String? raw) => switch (raw) {
         'mapillary' => LandmarkImageSource.mapillary,
+        'kartaview' => LandmarkImageSource.kartaview,
         'team_seed' => LandmarkImageSource.teamSeed,
         'local_demo' => LandmarkImageSource.localDemo,
         _ => LandmarkImageSource.unknown,
@@ -31,6 +33,8 @@ class LandmarkImageInfo {
     this.offlineAllowed = false,
     this.offlineExpiresAt,
     this.compassAngle,
+    this.isPanorama360 = false,
+    this.fullResUrl,
   });
 
   final String imageId;
@@ -42,6 +46,12 @@ class LandmarkImageInfo {
   final bool offlineAllowed;
   final DateTime? offlineExpiresAt;
   final double? compassAngle;
+
+  /// True when [url] (or [fullResUrl]) is an equirectangular 360° street panorama.
+  final bool isPanorama360;
+
+  /// Optional higher-resolution image URL loaded inside the full-screen viewer.
+  final String? fullResUrl;
 
   bool get isBundledAsset => url.trim().startsWith('asset://');
 
@@ -60,7 +70,9 @@ class LandmarkImageInfo {
       urlExpiresAt != null && !now.isBefore(urlExpiresAt!);
 
   bool isOfflineUsable(DateTime now) {
-    if (!offlineAllowed || source == LandmarkImageSource.mapillary) {
+    if (!offlineAllowed ||
+        source == LandmarkImageSource.mapillary ||
+        source == LandmarkImageSource.kartaview) {
       return false;
     }
     if (offlineExpiresAt != null && !now.isBefore(offlineExpiresAt!)) {

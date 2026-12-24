@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../../services/adapters/p2_hooks.dart';
+import '../../services/contributions/contribution.dart';
 import '../../state/navigation_controller.dart';
 import '../../theme/streeteye_tokens.dart';
 import '../components/map/streeteye_map_view.dart';
@@ -8,14 +9,15 @@ import '../components/navigation/dev_simulation_panel.dart';
 import '../components/navigation/hazard_proximity_pill.dart';
 import '../components/navigation/route_status_banner.dart';
 import '../components/navigation/turn_landmark_card.dart';
+import '../components/p2/hazard_verification_bar.dart';
+import '../components/p2/quick_flag_sheet.dart';
 import 'route_preview_screen.dart';
 
 /// Active Navigation mode faithful to Figma v0.3 (`navigation.png`).
 ///
-/// Designed for urban motorbike riding:
-/// - Minimal clutter, glanceable dark Turn Landmark Banner at top.
-/// - Distance-staged hazard alert pill right below top banner (80m / 20m).
-/// - Thumb-zone Quick Flag FAB ("Báo", 68dp), Recenter button, Mute, and "Thoát".
+/// Uses a **full-bleed `Stack`** so the map keeps a constant viewport size:
+/// expanding/collapsing the Turn Landmark Card, showing alert pills, or tapping
+/// controls NEVER resizes or jumps the map camera behind them.
 class ActiveNavigationScreen extends StatefulWidget {
   const ActiveNavigationScreen({
     super.key,
@@ -35,6 +37,7 @@ class ActiveNavigationScreen extends StatefulWidget {
 }
 
 class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
+  static const double _bottomBarClearance = 104.0;
   int _recenterVersion = 0;
 
   void _handleRecenter() {
@@ -43,25 +46,59 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
     setState(() => _recenterVersion++);
   }
 
-  void _handleQuickFlag() {
+  void _showFloatingSnackBar(BuildContext context, String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(
+            StreetEyeSpacing.lg,
+            0,
+            StreetEyeSpacing.lg,
+            _bottomBarClearance,
+          ),
+          content: Text(message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _handleQuickFlag() async {
     HapticFeedback.mediumImpact();
+    final c = widget.controller;
     final hook = widget.p2Hooks.onQuickFlagPressed;
     if (hook != null) {
-      hook(
-        context,
-        widget.controller.currentPosition,
-        widget.controller.env.dataMode,
-      );
+      hook(context, c.currentPosition, c.env.dataMode);
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Điểm neo "Báo nhanh 1 chạm" sẵn sàng kết nối module P2 (TASK-07).',
-        ),
-        duration: Duration(seconds: 2),
-      ),
+
+    final pos = c.currentPosition;
+    final result = await QuickFlagSheet.show(
+      context,
+      accuracyM: pos?.accuracy,
     );
+    if (!mounted || result == null) return;
+
+    final item = Contribution.quickFlag(
+      dataMode: c.env.dataMode,
+      latitude: pos?.latitude ?? c.userLocation.latitude,
+      longitude: pos?.longitude ?? c.userLocation.longitude,
+      accuracyM: pos?.accuracy,
+      headingDeg: pos?.heading,
+      observedAt: DateTime.now().toUtc(),
+      hazardType: result.hazardType,
+    );
+    await c.contributions.enqueue(item);
+    if (!mounted) return;
+
+    final suffix = c.contributions.waitingForLogin
+        ? ' (lưu chờ đăng nhập)'
+        : (c.contributions.count(OutboxStatus.queued) > 0
+            ? ' (đã lưu hàng đợi)'
+            : '');
+    final prefix = result.timedOut ? 'Tự lưu báo nhanh' : 'Đã báo nhanh';
+    _showFloatingSnackBar(context, '$prefix: ${result.labelVi}$suffix');
   }
 
   Future<void> _handleExitNavigation() async {
@@ -83,42 +120,56 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
         final route = c.selectedRoute;
         final etaMinutes =
             (c.remainingDurationSeconds / 60).ceil().clamp(1, 999);
+        final mediaBottom = MediaQuery.paddingOf(context).bottom;
+        final controlsBottom = _bottomBarClearance + mediaBottom;
+        final attributionBottom = c.env.devSimulationEnabled
+            ? controlsBottom + 52
+            : controlsBottom;
 
-        return Column(
+        return Stack(
           children: [
-            // Top Dark Banner + Glanceable Turn Landmark Card (TASK-06)
-            TurnLandmarkBanner(
-              controller: c.landmarkCardController,
-              fallbackManeuver: c.nextManeuver,
-              fallbackDistanceMeters: c.distanceToNextManeuverMeters,
-              destinationName: c.selectedDestination?.name,
+            // Layer 1: Full-bleed Map (constant size; never auto-fits on interaction)
+            Positioned.fill(
+              child: StreetEyeMapView(
+                key: const ValueKey('active-nav-map'),
+                tileUrlTemplate: c.env.tileUrlTemplate,
+                initialCenter: c.userLocation,
+                initialZoom: 17.0,
+                userLocation: c.userLocation,
+                primaryRoute: route,
+                destination: c.selectedDestination,
+                hazards: c.activeHazards,
+                followUser: c.isFollowingUser,
+                autoFitRouteBounds: false,
+                attributionBottomPadding: attributionBottom,
+                cameraResetVersion: _recenterVersion,
+                onUserPan: c.onUserPannedMap,
+                disableNetworkTiles: widget.disableNetworkTiles,
+              ),
             ),
 
-            // Map & Live Overlays
-            Expanded(
-              child: Stack(
+            // Layer 2: Floating Top Dark Banner + Landmark Card + Alert Pills
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Positioned.fill(
-                    child: StreetEyeMapView(
-                      tileUrlTemplate: c.env.tileUrlTemplate,
-                      initialCenter: c.userLocation,
-                      initialZoom: 17.0,
-                      userLocation: c.userLocation,
-                      primaryRoute: route,
-                      destination: c.selectedDestination,
-                      hazards: c.activeHazards,
-                      followUser: c.isFollowingUser,
-                      cameraResetVersion: _recenterVersion,
-                      onUserPan: c.onUserPannedMap,
-                      disableNetworkTiles: widget.disableNetworkTiles,
-                    ),
+                  TurnLandmarkBanner(
+                    controller: c.landmarkCardController,
+                    fallbackManeuver: c.nextManeuver,
+                    fallbackDistanceMeters: c.distanceToNextManeuverMeters,
+                    destinationName: c.selectedDestination?.name,
                   ),
-
-                  // Top-left approaching hazard pill + status banners
-                  Positioned(
-                    top: StreetEyeSpacing.md,
-                    left: StreetEyeSpacing.lg,
-                    right: StreetEyeSpacing.lg,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      StreetEyeSpacing.lg,
+                      StreetEyeSpacing.sm,
+                      StreetEyeSpacing.lg,
+                      0,
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
@@ -159,7 +210,8 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                                 TextButton(
                                   onPressed: c.rerouteFromCurrentPosition,
                                   style: TextButton.styleFrom(
-                                    foregroundColor: StreetEyeColors.surfaceWhite,
+                                    foregroundColor:
+                                        StreetEyeColors.surfaceWhite,
                                   ),
                                   child: const Text('Tính lại'),
                                 ),
@@ -181,154 +233,187 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                       ],
                     ),
                   ),
-
-                  // P2 optional 5-second verification bar hook
-                  if (widget.p2Hooks.verificationBarBuilder != null &&
-                      c.recentlyPassedHazard != null)
-                    Positioned(
-                      left: StreetEyeSpacing.lg,
-                      right: 96,
-                      bottom: StreetEyeSpacing.lg,
-                      child: widget.p2Hooks.verificationBarBuilder!(
-                        context,
-                        c.recentlyPassedHazard,
-                      ),
-                    ),
-
-                  // Dev simulation drawer (ONLY in debug / flag)
-                  if (c.env.devSimulationEnabled)
-                    Positioned(
-                      left: StreetEyeSpacing.lg,
-                      bottom: StreetEyeSpacing.lg,
-                      child: DevSimulationPanel(controller: c),
-                    ),
-
-                  // Right thumb-zone controls: Recenter (when panned) + Quick Flag FAB "Báo"
-                  Positioned(
-                    right: StreetEyeSpacing.lg,
-                    bottom: StreetEyeSpacing.lg,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        if (!c.isFollowingUser) ...[
-                          Semantics(
-                            button: true,
-                            label: 'Quay về vị trí xe',
-                            child: Material(
-                              color: StreetEyeColors.surfaceWhite,
-                              borderRadius: StreetEyeRadii.pillRadius,
-                              elevation: 4,
-                              child: InkWell(
-                                borderRadius: StreetEyeRadii.pillRadius,
-                                onTap: _handleRecenter,
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 12,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.my_location_rounded,
-                                        color: StreetEyeColors.primaryBlue,
-                                        size: 20,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Về giữa',
-                                        style: StreetEyeTypography.labelBold
-                                            .copyWith(
-                                          color: StreetEyeColors.primaryBlue,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: StreetEyeSpacing.md),
-                        ],
-                        _QuickFlagFab(onTap: _handleQuickFlag),
-                      ],
-                    ),
-                  ),
                 ],
               ),
             ),
 
-            // Bottom Active Navigation Bar (matching Figma v0.3 navigation.png)
-            Container(
-              decoration: const BoxDecoration(
-                color: StreetEyeColors.surfaceWhite,
-                borderRadius: StreetEyeRadii.bottomSheet,
-                boxShadow: StreetEyeShadows.bottomSheet,
+            // Layer 3: P2 5-second verification bar (above bottom bar & dev panel)
+            if (c.recentlyPassedHazard != null)
+              Positioned(
+                left: StreetEyeSpacing.lg,
+                right: 96,
+                bottom: c.env.devSimulationEnabled
+                    ? controlsBottom + 56
+                    : controlsBottom,
+                child: widget.p2Hooks.verificationBarBuilder?.call(
+                      context,
+                      c.recentlyPassedHazard,
+                    ) ??
+                    HazardVerificationBar(
+                      hazard: c.recentlyPassedHazard!,
+                      onDismiss: c.clearRecentlyPassedHazard,
+                      onRespond: (result) async {
+                        final passed = c.recentlyPassedHazard;
+                        if (passed == null) return;
+                        final pos = c.currentPosition;
+                        final item = Contribution.verification(
+                          hazardId: passed.id,
+                          result: result,
+                          dataMode: c.env.dataMode,
+                          latitude: pos?.latitude ?? c.userLocation.latitude,
+                          longitude: pos?.longitude ?? c.userLocation.longitude,
+                          accuracyM: pos?.accuracy,
+                          observedAt: DateTime.now().toUtc(),
+                        );
+                        c.clearRecentlyPassedHazard();
+                        await c.contributions.enqueue(item);
+                        if (!context.mounted) return;
+                        final label = result == VerificationResult.stillPresent
+                            ? 'Vẫn còn'
+                            : 'Đã hết';
+                        _showFloatingSnackBar(
+                          context,
+                          'Đã ghi nhận xác thực: $label',
+                        );
+                      },
+                    ),
               ),
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    StreetEyeSpacing.xl,
-                    StreetEyeSpacing.md,
-                    StreetEyeSpacing.lg,
-                    StreetEyeSpacing.md,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '$etaMinutes phút',
-                              style: StreetEyeTypography.etaHeadline,
+
+            // Layer 4: Dev simulation drawer (ONLY in debug / flag)
+            if (c.env.devSimulationEnabled)
+              Positioned(
+                left: StreetEyeSpacing.lg,
+                bottom: controlsBottom,
+                child: DevSimulationPanel(controller: c),
+              ),
+
+            // Layer 5: Right thumb-zone controls: Recenter + Quick Flag FAB "Báo"
+            Positioned(
+              right: StreetEyeSpacing.lg,
+              bottom: controlsBottom,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (!c.isFollowingUser) ...[
+                    Semantics(
+                      button: true,
+                      label: 'Quay về vị trí xe',
+                      child: Material(
+                        color: StreetEyeColors.surfaceWhite,
+                        borderRadius: StreetEyeRadii.pillRadius,
+                        elevation: 4,
+                        child: InkWell(
+                          borderRadius: StreetEyeRadii.pillRadius,
+                          onTap: _handleRecenter,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${RoutePreviewScreen.formatDistanceKm(c.remainingDistanceMeters)} · đến ${RoutePreviewScreen.formatArrivalClock(c.remainingDurationSeconds)}',
-                              style: StreetEyeTypography.bodyMedium,
-                            ),
-                          ],
-                        ),
-                      ),
-                      Semantics(
-                        button: true,
-                        label: c.audioEnabled
-                            ? 'Tắt cảnh báo giọng nói'
-                            : 'Bật cảnh báo giọng nói',
-                        child: Material(
-                          color: StreetEyeColors.surfaceSubtle,
-                          shape: const CircleBorder(),
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: c.toggleAudio,
-                            child: SizedBox(
-                              width: StreetEyeSpacing.minTouchTarget,
-                              height: StreetEyeSpacing.minTouchTarget,
-                              child: Icon(
-                                c.audioEnabled
-                                    ? Icons.volume_up_rounded
-                                    : Icons.volume_off_rounded,
-                                color: c.audioEnabled
-                                    ? StreetEyeColors.inkPrimary
-                                    : StreetEyeColors.inkTertiary,
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.my_location_rounded,
+                                  color: StreetEyeColors.primaryBlue,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Về giữa',
+                                  style: StreetEyeTypography.labelBold.copyWith(
+                                    color: StreetEyeColors.primaryBlue,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: StreetEyeSpacing.md),
-                      OutlinedButton(
-                        onPressed: _handleExitNavigation,
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                    ),
+                    const SizedBox(height: StreetEyeSpacing.md),
+                  ],
+                  _QuickFlagFab(onTap: _handleQuickFlag),
+                ],
+              ),
+            ),
+
+            // Layer 6: Bottom Active Navigation Bar
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: StreetEyeColors.surfaceWhite,
+                  borderRadius: StreetEyeRadii.bottomSheet,
+                  boxShadow: StreetEyeShadows.bottomSheet,
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      StreetEyeSpacing.xl,
+                      StreetEyeSpacing.md,
+                      StreetEyeSpacing.lg,
+                      StreetEyeSpacing.md,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '$etaMinutes phút',
+                                style: StreetEyeTypography.etaHeadline,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${RoutePreviewScreen.formatDistanceKm(c.remainingDistanceMeters)} · đến ${RoutePreviewScreen.formatArrivalClock(c.remainingDurationSeconds)}',
+                                style: StreetEyeTypography.bodyMedium,
+                              ),
+                            ],
+                          ),
                         ),
-                        child: const Text('Thoát'),
-                      ),
-                    ],
+                        Semantics(
+                          button: true,
+                          label: c.audioEnabled
+                              ? 'Tắt cảnh báo giọng nói'
+                              : 'Bật cảnh báo giọng nói',
+                          child: Material(
+                            color: StreetEyeColors.surfaceSubtle,
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: c.toggleAudio,
+                              child: SizedBox(
+                                width: StreetEyeSpacing.minTouchTarget,
+                                height: StreetEyeSpacing.minTouchTarget,
+                                child: Icon(
+                                  c.audioEnabled
+                                      ? Icons.volume_up_rounded
+                                      : Icons.volume_off_rounded,
+                                  color: c.audioEnabled
+                                      ? StreetEyeColors.inkPrimary
+                                      : StreetEyeColors.inkTertiary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: StreetEyeSpacing.md),
+                        OutlinedButton(
+                          onPressed: _handleExitNavigation,
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                          ),
+                          child: const Text('Thoát'),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

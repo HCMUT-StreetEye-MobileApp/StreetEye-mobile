@@ -302,25 +302,54 @@ class _LandmarkPhotoCard extends StatelessWidget {
                   ],
                 ),
               ),
-            // Attribution badge (top-right, matching Figma v0.3)
+            // Attribution badge (+ 360° indicator if panorama)
             Positioned(
               top: StreetEyeSpacing.sm,
               right: StreetEyeSpacing.sm,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: StreetEyeColors.navDarkOverlay,
-                  borderRadius: StreetEyeRadii.pillRadius,
-                ),
-                child: Text(
-                  image.attribution,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: StreetEyeTypography.caption.copyWith(
-                    color: StreetEyeColors.inkOnDark,
-                    fontSize: 12,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (image.isPanorama360) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: const BoxDecoration(
+                        color: StreetEyeColors.primaryBlue,
+                        borderRadius: StreetEyeRadii.pillRadius,
+                      ),
+                      child: const Text(
+                        '360°',
+                        style: TextStyle(
+                          color: StreetEyeColors.inkOnDark,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: StreetEyeColors.navDarkOverlay,
+                      borderRadius: StreetEyeRadii.pillRadius,
+                    ),
+                    child: Text(
+                      image.attribution,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: StreetEyeTypography.caption.copyWith(
+                        color: StreetEyeColors.inkOnDark,
+                        fontSize: 12,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
             // Landmark instruction pill (bottom-left, matching Figma v0.3)

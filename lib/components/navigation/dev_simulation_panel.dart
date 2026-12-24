@@ -155,6 +155,14 @@ class _DevSimulationPanelState extends State<DevSimulationPanel> {
                   active: c.isGpsWeak,
                   onTap: c.devToggleSimulatedGpsWeak,
                 ),
+                _SimChip(
+                  label: 'Xác thực Vẫn còn/Đã hết (5s)',
+                  onTap: c.devSimulatePassedHazardForVerification,
+                ),
+                _SimChip(
+                  label: '+1 cú xóc (Sau chuyến)',
+                  onTap: () => c.devSimulateBumpForPostRide(),
+                ),
               ],
             ),
           ],
