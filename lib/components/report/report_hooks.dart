@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:geolocator/geolocator.dart';
+import '../../screens/email_sign_in_screen.dart';
 import '../../screens/post_ride_review_screen.dart';
 import '../../services/adapters/p2_hooks.dart';
+import '../../services/adapters/supabase_anon_session_provider.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/radar/radar_models.dart';
 import '../../state/navigation_controller.dart';
@@ -21,10 +23,13 @@ import 'report_receipt.dart';
 ///   what was sent (TASK-09 UI).
 /// - `onHazardTap`: hazard detail panel with live stats, approved photos, and
 ///   persistent vote status.
-P2IntegrationHooks buildReportHooks(NavigationController controller) {
+P2IntegrationHooks buildReportHooks(
+  NavigationController controller, {
+  EmailOtpAuthClient? emailAuth,
+}) {
   return P2IntegrationHooks(
     onQuickFlagPressed: (context, position, dataMode) =>
-        _openQuickReport(context, controller, position, dataMode),
+        _openQuickReport(context, controller, position, dataMode, emailAuth: emailAuth),
     verificationBarBuilder: (context, hazard) {
       if (hazard == null) return const SizedBox.shrink();
       return PostPassVerificationCard(
@@ -50,8 +55,9 @@ Future<void> _openQuickReport(
   BuildContext context,
   NavigationController c,
   Position? position,
-  String dataMode,
-) {
+  String dataMode, {
+  EmailOtpAuthClient? emailAuth,
+}) {
   // Only a real GPS fix goes into a report. Dev simulation (QA only) has no
   // Position, so it falls back to the simulated rider location.
   final QuickReportFix? fix = position != null
@@ -77,7 +83,70 @@ Future<void> _openQuickReport(
         duration: const Duration(seconds: 4),
       );
     },
-    onRelogin: c.contributions.flush,
+    onRelogin: () {
+      if (emailAuth == null) {
+        c.contributions.flush();
+        return;
+      }
+      _reloginAndFlush(context, c, emailAuth);
+    },
+  );
+}
+
+Future<void> _reloginAndFlush(
+  BuildContext context,
+  NavigationController c,
+  EmailOtpAuthClient auth,
+) async {
+  final expectedUserId = auth.currentUserId;
+  final queuedBefore = c.contributions.count(OutboxStatus.queued);
+  final verified = await EmailSignInFlow.show(
+    context,
+    auth: auth,
+    queuedCount: queuedBefore,
+    initialEmail: auth.currentEmail,
+    expectedUserId: expectedUserId,
+    preferredMode: !auth.isAnonymous ? OtpFlowMode.existingAccount : null,
+    title: 'Đăng nhập lại để gửi báo cáo',
+  );
+  if (verified == null || !context.mounted) return;
+
+  final switched = verified.accountSwitched ||
+      (expectedUserId != null && verified.session.userId != expectedUserId);
+  await c.contributions.flush();
+  if (!context.mounted) return;
+
+  if (switched) {
+    showAppToast(
+      context,
+      type: AppToastType.info,
+      title: 'Đã chuyển tài khoản',
+      message: 'Báo cáo của tài khoản cũ vẫn lưu trên máy và không gửi bằng tài khoản mới.',
+      duration: const Duration(seconds: 4),
+    );
+    return;
+  }
+
+  final queuedAfter = c.contributions.count(OutboxStatus.queued);
+  if (queuedBefore > 0 && queuedAfter == 0) {
+    showAppToast(
+      context,
+      type: AppToastType.success,
+      title: 'Đã đăng nhập',
+      message: 'Báo cáo bạn bấm lúc nãy đã được gửi',
+    );
+    return;
+  }
+
+  showAppToast(
+    context,
+    type: AppToastType.success,
+    title: 'Đã đăng nhập',
+    message: queuedAfter > 0
+        ? (isServerBusy(c.contributions)
+            ? 'Máy chủ đang bận · báo cáo sẽ tự gửi lại sau.'
+            : 'Báo cáo đã sẵn sàng gửi khi có mạng.')
+        : 'Tài khoản ${verified.email} đã sẵn sàng.',
   );
 }
 
