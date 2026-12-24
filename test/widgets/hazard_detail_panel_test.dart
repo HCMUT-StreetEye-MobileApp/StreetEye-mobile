@@ -11,7 +11,7 @@ import 'package:streeteye_test/models/p1_route_models.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
-import 'package:streeteye_test/services/contributions/contribution_store.dart';
+import 'package:streeteye_test/services/offline/local_db.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
 import 'package:streeteye_test/ui/theme/app_theme.dart';
 import 'package:streeteye_test/ui/widgets/app_button.dart';
@@ -28,7 +28,8 @@ class _Session implements SessionProvider {
 ContributionRepository _repo(MockClient client, {bool autoDispose = true}) {
   final repo = ContributionRepository(
     api: StreetEyeApi(baseUrl: 'https://api.test', client: client),
-    store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+    db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+    connectivity: const Stream.empty(),
     sessions: _Session(),
   );
   if (autoDispose) addTearDown(repo.dispose);

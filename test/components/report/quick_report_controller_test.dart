@@ -7,7 +7,7 @@ import 'package:streeteye_test/components/report/quick_report_controller.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
-import 'package:streeteye_test/services/contributions/contribution_store.dart';
+import 'package:streeteye_test/services/offline/local_db.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
 import '../../helpers/temp_database.dart';
 
@@ -29,7 +29,8 @@ void main() {
   test('Cancel creates zero reports (T01)', () async {
     final repo = ContributionRepository(
       api: StreetEyeApi(client: MockClient((_) async => http.Response('', 500))),
-      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(repo.dispose);
@@ -69,7 +70,8 @@ void main() {
           );
         }),
       ),
-      store: ContributionStore(factory: databaseFactoryFfi, path: path),
+      db: LocalDb(factory: databaseFactoryFfi, path: path),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(repo.dispose);
@@ -118,7 +120,8 @@ void main() {
               201,
             )),
       ),
-      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(repo.dispose);
@@ -147,7 +150,8 @@ void main() {
               422,
             )),
       ),
-      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(rejectRepo.dispose);
@@ -167,7 +171,8 @@ void main() {
         baseUrl: 'https://api.test',
         client: MockClient((_) async => throw const SocketException('no internet')),
       ),
-      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(offlineRepo.dispose);
@@ -186,7 +191,8 @@ void main() {
   test('No GPS fix shows the no-location state and never creates a report', () async {
     final repo = ContributionRepository(
       api: StreetEyeApi(client: MockClient((_) async => http.Response('', 500))),
-      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(repo.dispose);
@@ -204,7 +210,8 @@ void main() {
   test('Weak GPS saves a local draft for post-ride review', () async {
     final repo = ContributionRepository(
       api: StreetEyeApi(client: MockClient((_) async => http.Response('', 500))),
-      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
       sessions: _TestSession(),
     );
     addTearDown(repo.dispose);

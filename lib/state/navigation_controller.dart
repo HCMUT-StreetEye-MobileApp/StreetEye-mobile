@@ -12,12 +12,12 @@ import '../services/adapters/snapshot_enrichment_adapter.dart';
 import '../services/adapters/streeteye_catalog_adapter.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
-import '../services/offline/offline_route_repository.dart';
+import '../services/offline/route_sync_service.dart';
 import '../services/radar/audio_radar_service.dart';
 import '../services/radar/geofence_engine.dart';
 import '../services/radar/location_service.dart';
 import '../services/radar/radar_models.dart';
-import '../services/sensors/bump_recorder.dart';
+import '../services/sensors/trip_sensor_service.dart';
 import 'landmark_card_controller.dart';
 import 'location_permission_controller.dart';
 
@@ -59,7 +59,7 @@ class NavigationController extends ChangeNotifier {
     required this.geofenceEngine,
     required this.locationService,
     required this.audioService,
-    required this.bumpRecorder,
+    required this.tripSensors,
     required this.contributions,
     required this.permissionController,
     required this.landmarkCardController,
@@ -73,11 +73,11 @@ class NavigationController extends ChangeNotifier {
   final StreetEyeEnv env;
   final RoutePlannerService routePlanner;
   final StreetEyeCatalogAdapter catalogAdapter;
-  final OfflineRouteRepository offlineRoutes;
+  final RouteSyncService offlineRoutes;
   final GeofenceEngine geofenceEngine;
   final LocationService locationService;
   final AudioRadarService audioService;
-  final BumpRecorder bumpRecorder;
+  final TripSensorService tripSensors;
   final ContributionRepository contributions;
   final LocationPermissionController permissionController;
   final LandmarkCardController landmarkCardController;
@@ -438,7 +438,7 @@ class NavigationController extends ChangeNotifier {
       return;
     }
 
-    if (!kIsWeb) bumpRecorder.addFix(pos);
+    if (!kIsWeb) tripSensors.onPosition(pos);
     _updateRemainingEstimate(pos);
     _updateTurnProgression(pos);
 
@@ -934,7 +934,7 @@ class NavigationController extends ChangeNotifier {
     _notify();
 
     if (!kIsWeb) {
-      bumpRecorder.startTrip();
+      tripSensors.startTrip();
       if (!env.useMockData && !_isSimulatedOffline && route.distanceMeters <= 50000) {
         unawaited(offlineRoutes.startRoute(route.toRouteRequest()));
         unawaited(_prefetchOnlineLandmarkImages(activeTurnCues));
@@ -1039,7 +1039,7 @@ class NavigationController extends ChangeNotifier {
     _isTrackingGps = false;
 
     if (!kIsWeb) {
-      await bumpRecorder.endTrip();
+      await tripSensors.endTrip();
       if (offlineRoutes.route != null) {
         await offlineRoutes.endRoute();
       }

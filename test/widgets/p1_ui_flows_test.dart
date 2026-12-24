@@ -11,18 +11,19 @@ import 'package:streeteye_test/services/adapters/route_planner_service.dart';
 import 'package:streeteye_test/services/adapters/streeteye_catalog_adapter.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
-import 'package:streeteye_test/services/contributions/contribution_store.dart';
-import 'package:streeteye_test/services/offline/offline_route_repository.dart';
-import 'package:streeteye_test/services/offline/route_cache_store.dart';
+import 'package:streeteye_test/services/offline/local_db.dart';
+import 'package:streeteye_test/services/offline/hazard_cache_repository.dart';
+import 'package:streeteye_test/services/offline/route_sync_service.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
 import 'package:streeteye_test/services/radar/audio_radar_service.dart';
 import 'package:streeteye_test/services/radar/geofence_engine.dart';
 import 'package:streeteye_test/services/radar/location_service.dart';
-import 'package:streeteye_test/services/sensors/bump_recorder.dart';
+import 'package:streeteye_test/services/sensors/trip_sensor_service.dart';
 import 'package:streeteye_test/state/landmark_card_controller.dart';
 import 'package:streeteye_test/state/location_permission_controller.dart';
 import 'package:streeteye_test/state/navigation_controller.dart';
 import 'package:streeteye_test/theme/streeteye_theme.dart';
+import '../helpers/temp_database.dart';
 
 void main() {
   group('TurnLandmarkBanner widget tests (TASK-06)', () {
@@ -140,16 +141,18 @@ void main() {
   group('RoutePreviewScreen widget tests (TASK-01)', () {
     testWidgets('Renders primary route hazards and swaps cleanly to alternative flood-avoiding route', (tester) async {
       final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
-      final offlineRoutes = OfflineRouteRepository(
+      final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+      final offlineRoutes = RouteSyncService(
         api: StreetEyeApi(),
-        store: RouteCacheStore(),
+        cache: HazardCacheRepository(db: localDb),
       );
       final contributions = ContributionRepository(
         api: StreetEyeApi(),
-        store: ContributionStore(),
+        db: localDb,
+        connectivity: const Stream.empty(),
         sessions: const NoSessionProvider(),
       );
-      final bumps = BumpRecorder(onBump: contributions.recordBump);
+      final bumps = TripSensorService(db: localDb, openSensor: () => const Stream.empty());
       final permissions = LocationPermissionController();
       final landmarkCard = LandmarkCardController();
 
@@ -164,7 +167,7 @@ void main() {
         geofenceEngine: GeofenceEngine(),
         locationService: LocationService(),
         audioService: AudioRadarService(),
-        bumpRecorder: bumps,
+        tripSensors: bumps,
         contributions: contributions,
         permissionController: permissions,
         landmarkCardController: landmarkCard,
@@ -173,7 +176,6 @@ void main() {
         controller.dispose();
         landmarkCard.dispose();
         permissions.dispose();
-        bumps.dispose();
         contributions.dispose();
         offlineRoutes.dispose();
       });
@@ -211,16 +213,18 @@ void main() {
 
     testWidgets('Steps through maneuvers via Xem từng bước and opens HazardDetailSheet with photo', (tester) async {
       final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
-      final offlineRoutes = OfflineRouteRepository(
+      final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+      final offlineRoutes = RouteSyncService(
         api: StreetEyeApi(),
-        store: RouteCacheStore(),
+        cache: HazardCacheRepository(db: localDb),
       );
       final contributions = ContributionRepository(
         api: StreetEyeApi(),
-        store: ContributionStore(),
+        db: localDb,
+        connectivity: const Stream.empty(),
         sessions: const NoSessionProvider(),
       );
-      final bumps = BumpRecorder(onBump: contributions.recordBump);
+      final bumps = TripSensorService(db: localDb, openSensor: () => const Stream.empty());
       final permissions = LocationPermissionController();
       final landmarkCard = LandmarkCardController();
 
@@ -235,7 +239,7 @@ void main() {
         geofenceEngine: GeofenceEngine(),
         locationService: LocationService(),
         audioService: AudioRadarService(),
-        bumpRecorder: bumps,
+        tripSensors: bumps,
         contributions: contributions,
         permissionController: permissions,
         landmarkCardController: landmarkCard,
@@ -244,7 +248,6 @@ void main() {
         controller.dispose();
         landmarkCard.dispose();
         permissions.dispose();
-        bumps.dispose();
         contributions.dispose();
         offlineRoutes.dispose();
       });
@@ -303,19 +306,18 @@ void main() {
   group('ActiveNavigationScreen stability widget tests', () {
     testWidgets('Full-bleed map keeps constant size across audio toggle, landmark expand/collapse, and pan', (tester) async {
       final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
-      final offlineRoutes = OfflineRouteRepository(
+      final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+      final offlineRoutes = RouteSyncService(
         api: StreetEyeApi(),
-        store: RouteCacheStore(),
+        cache: HazardCacheRepository(db: localDb),
       );
       final contributions = ContributionRepository(
         api: StreetEyeApi(),
-        store: ContributionStore(),
+        db: localDb,
+        connectivity: const Stream.empty(),
         sessions: const NoSessionProvider(),
       );
-      final bumps = BumpRecorder(
-        onBump: contributions.recordBump,
-        openSensor: () => const Stream.empty(),
-      );
+      final bumps = TripSensorService(db: localDb, openSensor: () => const Stream.empty());
       final permissions = LocationPermissionController();
       final landmarkCard = LandmarkCardController();
 
@@ -330,7 +332,7 @@ void main() {
         geofenceEngine: GeofenceEngine(),
         locationService: LocationService(),
         audioService: AudioRadarService(),
-        bumpRecorder: bumps,
+        tripSensors: bumps,
         contributions: contributions,
         permissionController: permissions,
         landmarkCardController: landmarkCard,
@@ -339,7 +341,6 @@ void main() {
         controller.dispose();
         landmarkCard.dispose();
         permissions.dispose();
-        bumps.dispose();
         contributions.dispose();
         offlineRoutes.dispose();
       });

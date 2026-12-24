@@ -199,7 +199,7 @@ class PlannedRouteOption {
 
   GeoBounds get bounds => GeoBounds.fromPoints(geometry);
 
-  /// Converts into P4's [RouteRequest] contract for `OfflineRouteRepository.startRoute`.
+  /// Converts into P4's [RouteRequest] contract for `RouteSyncService.startRoute`.
   RouteRequest toRouteRequest() => RouteRequest(
         routeRevision: routeRevision,
         dataMode: dataMode,

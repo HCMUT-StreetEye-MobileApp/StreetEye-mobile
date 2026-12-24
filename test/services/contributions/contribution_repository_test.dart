@@ -5,7 +5,8 @@ import 'package:http/testing.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
-import 'package:streeteye_test/services/contributions/contribution_store.dart';
+import 'package:streeteye_test/services/offline/local_db.dart';
+import 'package:streeteye_test/services/offline/outbox_sync_service.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
 import '../../helpers/temp_database.dart';
 
@@ -88,12 +89,17 @@ void main() {
   late FakeServer server;
   late FakeSessions sessions;
   final repos = <ContributionRepository>[];
+  final dbs = <LocalDb>[];
 
+  /// Opens the app's database file again, like a restart does.
   ContributionRepository open() {
+    final db = LocalDb(factory: databaseFactoryFfi, path: path);
+    dbs.add(db);
     final repo = ContributionRepository(
       api: StreetEyeApi(client: MockClient(server.handle), baseUrl: 'https://api.test'),
-      store: ContributionStore(factory: databaseFactoryFfi, path: path),
+      db: db,
       sessions: sessions,
+      connectivity: const Stream.empty(),
       now: () => now,
     );
     repos.add(repo);
@@ -109,8 +115,12 @@ void main() {
         repo.dispose();
       }
       repos.clear();
-      // dispose() closes the store only after a send in progress ends.
+      // Let a send in progress stop before its database closes.
       await Future<void>.delayed(const Duration(milliseconds: 50));
+      for (final db in dbs) {
+        await db.close();
+      }
+      dbs.clear();
     });
   });
 
@@ -131,6 +141,30 @@ void main() {
     final item = repo.items.single;
     expect(item.status, OutboxStatus.sent);
     expect(jsonDecode(item.result!)['report_id'], 'report-1');
+  });
+
+  test('A bump saved straight into the database by the sensors appears after refresh', () async {
+    final repo = open();
+    final db = await dbs.single.database;
+    await db.insert('bump_events', bumpToRow(bump('from-sensors'), 'trip-1'));
+    expect(repo.pendingBumps, isEmpty);
+
+    await repo.refresh();
+
+    expect(repo.pendingBumps.single.id, 'from-sensors');
+    expect(repo.pendingBumps.single.peakG, 2.8);
+  });
+
+  test('Confirming sends once, without a second attempt that would push the retry later', () async {
+    final repo = open();
+    await repo.recordBump(bump('e1'));
+    server.script.add('drop');
+
+    await repo.confirmBump('e1');
+
+    expect(server.requests, hasLength(1));
+    expect(repo.items.single.attempts, 1);
+    expect(repo.nextRetryAt, now.add(const Duration(seconds: 15)));
   });
 
   test('A dismissed bump is deleted and never sent', () async {
