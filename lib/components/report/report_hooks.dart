@@ -182,7 +182,7 @@ Future<void> _openQuickReport(
         context,
         type: AppToastType.info,
         title: 'Đã lưu tạm · Chưa gửi',
-        message: 'Xem lại ở tab Sau chuyến để gửi.',
+        message: 'Xem lại ở tab Chuyến đi để gửi.',
         duration: const Duration(seconds: 4),
       );
     },
