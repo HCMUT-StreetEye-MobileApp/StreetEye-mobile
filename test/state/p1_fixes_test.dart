@@ -9,19 +9,20 @@ import 'package:streeteye_test/models/p1_landmark_models.dart';
 import 'package:streeteye_test/models/p1_route_models.dart';
 import 'package:streeteye_test/services/adapters/route_planner_service.dart';
 import 'package:streeteye_test/services/adapters/streeteye_catalog_adapter.dart';
-import 'package:streeteye_test/services/adapters/web_contribution_store.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
-import 'package:streeteye_test/services/offline/offline_route_repository.dart';
-import 'package:streeteye_test/services/offline/route_cache_store.dart';
+import 'package:streeteye_test/services/offline/hazard_cache_repository.dart';
+import 'package:streeteye_test/services/offline/local_db.dart';
+import 'package:streeteye_test/services/offline/route_sync_service.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
 import 'package:streeteye_test/services/radar/audio_radar_service.dart';
 import 'package:streeteye_test/services/radar/geofence_engine.dart';
 import 'package:streeteye_test/services/radar/location_service.dart';
-import 'package:streeteye_test/services/sensors/bump_recorder.dart';
+import 'package:streeteye_test/services/sensors/trip_sensor_service.dart';
 import 'package:streeteye_test/state/landmark_card_controller.dart';
 import 'package:streeteye_test/state/location_permission_controller.dart';
 import 'package:streeteye_test/state/navigation_controller.dart';
+import '../helpers/temp_database.dart';
 
 class _FakeRoutePlanner implements RoutePlannerService {
   _FakeRoutePlanner({
@@ -62,14 +63,16 @@ class _FakeRoutePlanner implements RoutePlannerService {
 
 NavigationController _buildController(RoutePlannerService planner) {
   const env = StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
-  final offlineRoutes = OfflineRouteRepository(
+  final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+  final offlineRoutes = RouteSyncService(
     api: StreetEyeApi(),
-    store: RouteCacheStore(),
+    cache: HazardCacheRepository(db: localDb),
   );
   final contributions = ContributionRepository(
     api: StreetEyeApi(),
-    store: InMemoryContributionStore(),
+    db: localDb,
     sessions: const NoSessionProvider(),
+    connectivity: const Stream.empty(),
   );
   return NavigationController(
     env: env,
@@ -79,10 +82,7 @@ NavigationController _buildController(RoutePlannerService planner) {
     geofenceEngine: GeofenceEngine(),
     locationService: LocationService(),
     audioService: AudioRadarService(),
-    bumpRecorder: BumpRecorder(
-      onBump: contributions.recordBump,
-      openSensor: () => const Stream.empty(),
-    ),
+    tripSensors: TripSensorService(db: localDb, openSensor: () => const Stream.empty()),
     contributions: contributions,
     permissionController: LocationPermissionController(),
     landmarkCardController: LandmarkCardController(),

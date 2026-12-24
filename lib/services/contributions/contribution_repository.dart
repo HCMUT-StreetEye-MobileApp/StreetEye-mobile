@@ -1,53 +1,59 @@
 import 'dart:async';
-import 'dart:math' as math;
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart';
 import '../auth/api_session.dart';
+import '../offline/local_db.dart';
+import '../offline/outbox_sync_service.dart';
 import '../offline/streeteye_api.dart';
 import 'contribution.dart';
-import 'contribution_store.dart';
 
 /// Bumps waiting for the post-ride review, and contributions waiting to
-/// reach the server. This is what the review screen and Quick Flag use.
+/// reach the server, as one listenable object for the screens.
 ///
-/// Each contribution is stored once: its id and payload are frozen in SQLite
-/// before the first attempt, every resend repeats them exactly, and the
-/// server answers a repeat with the receipt it already stored.
+/// Storage and sending belong to the offline layer: bumps live in the
+/// `bump_events` table of [LocalDb] (written by `TripSensorService`), and
+/// [OutboxSyncService] sends the `outbox` table. Each contribution is sent
+/// once: its id and payload are frozen before the first attempt, and every
+/// resend repeats them exactly.
+///
+/// Call [refresh] after something else writes to [LocalDb], such as a bump
+/// saved by `TripSensorService`.
 class ContributionRepository extends ChangeNotifier {
   ContributionRepository({
     required this._api,
-    required this._store,
-    required this._sessions,
+    required SessionProvider sessions,
+    LocalDb? db,
     this.dataMode = 'demo',
-    this.retryDelays = defaultRetryDelays,
+    Stream<List<ConnectivityResult>>? connectivity,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+  }) : _db = db ?? LocalDb.instance {
+    _outbox = OutboxSyncService(
+      sender: _api.postContribution,
+      sessions: sessions,
+      db: _db,
+      dataMode: dataMode,
+      connectivity: connectivity,
+      now: now,
+    )..onChanged = _onOutboxChanged;
+  }
 
-  static const defaultRetryDelays = [
-    Duration(seconds: 15),
-    Duration(seconds: 30),
-    Duration(minutes: 1),
-    Duration(minutes: 2),
-    Duration(minutes: 5),
-  ];
+  /// Trip id stored with bumps added through [recordBump] rather than by
+  /// the sensors, such as a Quick Flag draft saved while GPS was weak.
+  static const manualTripId = 'manual';
 
   final StreetEyeApi _api;
-  final ContributionStore _store;
-  final SessionProvider _sessions;
+  final LocalDb _db;
+  late final OutboxSyncService _outbox;
 
   /// Must match the server's DATA_MODE, otherwise every contribution is refused.
   final String dataMode;
-  final List<Duration> retryDelays;
-  final DateTime Function() _now;
 
   List<BumpCandidate> _bumps = const [];
   List<OutboxItem> _items = const [];
-  Future<void>? _flushing;
-  bool _flushAgain = false;
-  bool _waitingForLogin = false;
-  Object? _lastError;
-  int _failures = 0;
-  Timer? _retryTimer;
-  DateTime? _nextRetryAt;
+  Future<void>? _reloading;
+  bool _reloadAgain = false;
+  Object? _localError;
   bool _disposed = false;
 
   /// Bumps for the post-ride review, oldest first.
@@ -57,185 +63,115 @@ class ContributionRepository extends ChangeNotifier {
   List<OutboxItem> get items => _items;
   int count(OutboxStatus status) => _items.where((i) => i.status == status).length;
 
-  bool get isSending => _flushing != null;
+  bool get isSending => _outbox.isSending;
 
   /// Items are waiting because nobody is signed in or the token was refused.
-  bool get waitingForLogin => _waitingForLogin;
+  bool get waitingForLogin => _outbox.waitingForLogin;
 
-  /// Why the last attempt failed (connection lost, server down, ...).
-  Object? get lastError => _lastError;
+  /// Why the last attempt failed (connection lost, server down, local storage, ...).
+  Object? get lastError => _outbox.lastError ?? _localError;
 
   /// When the next automatic attempt is due, if one is scheduled.
-  DateTime? get nextRetryAt => _nextRetryAt;
+  DateTime? get nextRetryAt => _outbox.nextRetryAt;
 
-  /// Loads what was saved before the app closed and sends what is pending.
+  /// Drops expired rows, loads what was saved before the app closed, sends
+  /// what is pending and resends whenever the connection comes back.
   Future<void> start() async {
-    await _store.prune(_now());
+    try {
+      await _outbox.start();
+    } catch (e) {
+      // No SQLite (the web build) or a broken database: the screens show it.
+      _localError = e;
+    }
     await _reload();
-    await flush();
   }
 
-  Future<void> recordBump(BumpCandidate bump) async {
-    await _store.addCandidate(bump);
+  /// Re-reads bumps and the outbox from [LocalDb].
+  Future<void> refresh() => _reload();
+
+  /// Saves a bump for the post-ride review. A second save of the same id does nothing.
+  Future<void> recordBump(BumpCandidate bump, {String tripId = manualTripId}) async {
+    final db = await _db.database;
+    await db.insert('bump_events', bumpToRow(bump, tripId),
+        conflictAlgorithm: ConflictAlgorithm.ignore);
     await _reload();
   }
 
   /// The rider confirmed the bump: queue it as a report and try to send it.
   /// Confirming twice does nothing the second time.
   Future<void> confirmBump(String id, {HazardType hazardType = HazardType.pothole}) async {
-    final now = _now();
-    final item = await _store.confirmCandidate(
-      id,
-      (bump) => Contribution.sensorReport(bump,
-          confirmedAt: now, dataMode: dataMode, hazardType: hazardType),
-      now,
-    );
+    // The outbox starts sending on its own; wait for that send, don't start another.
+    await _outbox.confirmBump(id, hazardType: hazardType);
+    await _outbox.idle;
     await _reload();
-    if (item != null) await flush();
   }
 
   /// The rider dismissed the bump: it is deleted and never sent.
   Future<void> dismissBump(String id) async {
-    await _store.dismissCandidate(id);
+    await _outbox.dismissBump(id);
     await _reload();
   }
 
   /// Queues a Quick Flag or verification built with [Contribution].
   Future<void> enqueue(OutboxItem item) async {
-    await _store.enqueue(item, _now());
+    await _outbox.enqueue(item);
+    await _outbox.idle;
     await _reload();
-    await flush();
   }
 
   /// Sends what is queued. Safe to call at any time, for example after
   /// sign-in or when the app returns to the foreground. Calls made while a
   /// send is running join it.
-  Future<void> flush() {
+  Future<void> flush() async {
+    if (_disposed) return;
+    await _outbox.flush();
+    await _reload();
+  }
+
+  void _onOutboxChanged() => unawaited(_reload());
+
+  /// Reloads are serialized: a call made during a reload joins it, and that
+  /// reload reads the tables once more so the caller sees its own write.
+  Future<void> _reload() {
     if (_disposed) return Future.value();
-    final running = _flushing;
+    final running = _reloading;
     if (running != null) {
-      _flushAgain = true;
+      _reloadAgain = true;
       return running;
     }
-    final run = _runFlush();
-    _flushing = run;
-    _changed();
-    return run;
+    return _reloading = _runReload();
   }
 
-  Future<void> _runFlush() async {
+  Future<void> _runReload() async {
     try {
       do {
-        _flushAgain = false;
-        await _sendQueued();
-      } while (_flushAgain && !_disposed && _retryTimer == null && !_waitingForLogin);
-    } on Exception catch (e) {
-      _lastError = e;
-    } finally {
-      _flushing = null;
-      try {
-        await _reload();
-      } on Exception catch (e) {
-        _lastError = e;
-      }
-    }
-  }
-
-  Future<void> _sendQueued() async {
-    _retryTimer?.cancel();
-    _retryTimer = null;
-    _nextRetryAt = null;
-
-    var session = await _sessions.current();
-    _waitingForLogin = session == null;
-    if (session == null) return;
-
-    for (final item in await _store.sendable(session.userId)) {
+        _reloadAgain = false;
+        final db = await _db.database;
+        final rows = await db.query('bump_events', orderBy: 'detected_at, event_id');
+        final items = await _outbox.items();
+        if (_disposed) return;
+        _bumps = rows.map(bumpFromRow).toList(growable: false);
+        _items = items;
+        _localError = null;
+        notifyListeners();
+      } while (_reloadAgain && !_disposed);
+    } catch (e) {
       if (_disposed) return;
-      if (!await _store.claim(item.id, session!.userId, _now())) continue;
-
-      var response = await _attempt(item, session);
-      if (response == null) return;
-      if (response.statusCode == 401) {
-        final fresh = await _sessions.current(refresh: true);
-        // Another account must not resend this item: the server would store a copy.
-        if (fresh == null || fresh.userId != session.userId) {
-          _waitingForLogin = true;
-          return;
-        }
-        session = fresh;
-        response = await _attempt(item, session);
-        if (response == null) return;
-        if (response.statusCode == 401) {
-          _waitingForLogin = true;
-          return;
-        }
-      }
-
-      if (response.accepted) {
-        await _store.markSent(item.id, response.body, _now());
-      } else if (response.canRetry) {
-        _scheduleRetry(ApiException(response.statusCode), response.retryAfter);
-        return;
-      } else {
-        // The server refused this item for good (outside the pilot area,
-        // invalid data, ...). Resending would get the same answer.
-        await _store.markRejected(item.id, response.errorCode ?? 'HTTP ${response.statusCode}', _now());
-      }
-      _failures = 0;
-      _lastError = null;
-      await _reload();
+      _localError = e;
+      notifyListeners();
+    } finally {
+      _reloading = null;
     }
-  }
-
-  /// Returns null when the request did not get an answer; a retry is then scheduled.
-  Future<ContributionResponse?> _attempt(OutboxItem item, ApiSession session) async {
-    await _store.recordAttempt(item.id, _now());
-    try {
-      return await _api.postContribution(item.path, item.payload, session.accessToken);
-    } on Exception catch (e) {
-      // The server may have stored the item before the connection dropped.
-      // The resend carries the same id and payload, so it gets the same receipt.
-      _scheduleRetry(e, null);
-      return null;
-    }
-  }
-
-  void _scheduleRetry(Object error, Duration? serverHint) {
-    _lastError = error;
-    if (_disposed) return;
-    final delay = serverHint ?? retryDelays[math.min(_failures, retryDelays.length - 1)];
-    _failures++;
-    _nextRetryAt = _now().add(delay);
-    _retryTimer = Timer(delay, () {
-      _retryTimer = null;
-      unawaited(flush());
-    });
-  }
-
-  Future<void> _reload() async {
-    if (_disposed) return;
-    final bumps = await _store.candidates();
-    final items = await _store.items();
-    if (_disposed) return;
-    _bumps = bumps;
-    _items = items;
-    _changed();
-  }
-
-  void _changed() {
-    if (!_disposed) notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _retryTimer?.cancel();
-    // Closing the client aborts a request in flight; the store closes once
-    // the send loop has stopped using it.
+    _outbox.onChanged = null;
+    // Closing the client aborts a request in flight, which ends the send loop.
+    // The database belongs to whoever created it and stays open.
+    unawaited(_outbox.dispose());
     _api.close();
-    final running = _flushing ?? Future<void>.value();
-    unawaited(running.whenComplete(_store.close));
     super.dispose();
   }
 }

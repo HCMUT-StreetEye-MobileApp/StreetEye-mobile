@@ -18,15 +18,15 @@ import 'package:streeteye_test/services/adapters/streeteye_catalog_adapter.dart'
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
-import 'package:streeteye_test/services/contributions/contribution_store.dart';
-import 'package:streeteye_test/services/offline/offline_route_repository.dart';
-import 'package:streeteye_test/services/offline/route_cache_store.dart';
+import 'package:streeteye_test/services/offline/local_db.dart';
+import 'package:streeteye_test/services/offline/hazard_cache_repository.dart';
+import 'package:streeteye_test/services/offline/route_sync_service.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
 import 'package:streeteye_test/services/radar/audio_radar_service.dart';
 import 'package:streeteye_test/services/radar/geofence_engine.dart';
 import 'package:streeteye_test/services/radar/location_service.dart';
 import 'package:streeteye_test/services/radar/radar_models.dart';
-import 'package:streeteye_test/services/sensors/bump_recorder.dart';
+import 'package:streeteye_test/services/sensors/trip_sensor_service.dart';
 import 'package:streeteye_test/state/landmark_card_controller.dart';
 import 'package:streeteye_test/state/location_permission_controller.dart';
 import 'package:streeteye_test/state/navigation_controller.dart';
@@ -94,7 +94,8 @@ MockClient _busyServer() => MockClient((_) async => http.Response(
 ContributionRepository _repo(MockClient client) {
   final repo = ContributionRepository(
     api: StreetEyeApi(baseUrl: 'https://api.test', client: client),
-    store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+    db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+    connectivity: const Stream.empty(),
     sessions: _Session(),
   );
   addTearDown(repo.dispose);
@@ -191,7 +192,8 @@ void main() {
       // Disposed by hand: its retry timer must stop before the test ends.
       final repo = ContributionRepository(
         api: StreetEyeApi(baseUrl: 'https://api.test', client: _busyServer()),
-        store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+        db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+        connectivity: const Stream.empty(),
         sessions: _Session(),
       );
       late QuickReportController c;
@@ -422,8 +424,9 @@ void main() {
     _phoneViewport(tester);
     const env = StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
     final contributions = _repo(_acceptingServer());
-    final offlineRoutes = OfflineRouteRepository(api: StreetEyeApi(), store: RouteCacheStore());
-    final bumps = BumpRecorder(onBump: contributions.recordBump, openSensor: () => const Stream.empty());
+    final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    final offlineRoutes = RouteSyncService(api: StreetEyeApi(), cache: HazardCacheRepository(db: localDb));
+    final bumps = TripSensorService(db: localDb, openSensor: () => const Stream.empty());
     final permissions = LocationPermissionController();
     final landmarkCard = LandmarkCardController();
     final controller = NavigationController(
@@ -434,7 +437,7 @@ void main() {
       geofenceEngine: GeofenceEngine(),
       locationService: LocationService(),
       audioService: AudioRadarService(),
-      bumpRecorder: bumps,
+      tripSensors: bumps,
       contributions: contributions,
       permissionController: permissions,
       landmarkCardController: landmarkCard,
@@ -443,7 +446,6 @@ void main() {
       controller.dispose();
       landmarkCard.dispose();
       permissions.dispose();
-      bumps.dispose();
       offlineRoutes.dispose();
     });
 

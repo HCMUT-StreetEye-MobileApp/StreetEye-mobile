@@ -68,6 +68,12 @@ class OutboxSyncService {
   Object? get lastError => _lastError;
   Object? _lastError;
 
+  /// Đang có một lượt gửi chạy.
+  bool get isSending => _flushing != null;
+
+  /// Xong khi lượt gửi đang chạy kết thúc. Không mở lượt mới như [flush].
+  Future<void> get idle => _flushing ?? Future.value();
+
   /// Thời điểm tự thử lại kế tiếp, null nếu không hẹn.
   DateTime? get nextRetryAt => _nextRetryAt;
   DateTime? _nextRetryAt;
@@ -153,7 +159,9 @@ class OutboxSyncService {
       _flushAgain = true;
       return running;
     }
-    return _flushing = _runFlush();
+    final run = _flushing = _runFlush();
+    _changed(); // giao diện hiện "đang gửi" ngay
+    return run;
   }
 
   Future<void> _runFlush() async {
@@ -268,6 +276,19 @@ class OutboxSyncService {
     if (!_disposed) onChanged?.call();
   }
 }
+
+/// Một dòng của bảng bump_events, ngược với [bumpFromRow].
+Map<String, Object?> bumpToRow(BumpCandidate bump, String tripId) => {
+      'event_id': bump.id,
+      'trip_id': tripId,
+      'lat': bump.latitude,
+      'lng': bump.longitude,
+      'accuracy_m': bump.accuracyM,
+      'heading': bump.headingDeg,
+      'speed_kmh': bump.speedKmh,
+      'peak_g': bump.peakG,
+      'detected_at': bump.observedAt.millisecondsSinceEpoch,
+    };
 
 /// Đọc một dòng của bảng bump_events.
 BumpCandidate bumpFromRow(Map<String, Object?> row) => BumpCandidate(

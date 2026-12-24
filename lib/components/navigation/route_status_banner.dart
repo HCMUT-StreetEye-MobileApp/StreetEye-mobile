@@ -1,5 +1,5 @@
 import 'package:material_ui/material_ui.dart';
-import '../../services/offline/offline_route_repository.dart';
+import '../../services/offline/route_sync_service.dart';
 import '../../theme/streeteye_tokens.dart';
 
 /// Offline / Cache expiry / GPS weak status strip.

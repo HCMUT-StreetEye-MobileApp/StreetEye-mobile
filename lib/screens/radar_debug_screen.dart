@@ -4,17 +4,16 @@ import 'package:permission_handler/permission_handler.dart';
 import '../services/auth/api_session.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
-import '../services/contributions/contribution_store.dart';
-import '../services/offline/offline_route_repository.dart';
-import '../services/offline/route_cache_store.dart';
+import '../services/offline/hazard_cache_repository.dart';
+import '../services/offline/route_sync_service.dart';
 import '../services/offline/route_snapshot.dart';
 import '../services/offline/streeteye_api.dart';
 import '../services/radar/audio_radar_service.dart';
 import '../services/radar/geofence_engine.dart';
 import '../services/radar/location_service.dart';
 import '../services/radar/radar_models.dart';
-import '../services/sensors/bump_detector.dart';
-import '../services/sensors/bump_recorder.dart';
+import '../services/sensors/bump_detector_p4.dart';
+import '../services/sensors/trip_sensor_service.dart';
 
 /// Preserved P3/P4 hardware diagnostic screen (accessible in debug builds).
 class RadarDebugScreen extends StatefulWidget {
@@ -27,15 +26,22 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
   final _engine = GeofenceEngine();
   final _audio = AudioRadarService();
   final _location = LocationService();
-  final _routes = OfflineRouteRepository(api: StreetEyeApi(), store: RouteCacheStore());
+  final _routes = RouteSyncService(api: StreetEyeApi(), cache: HazardCacheRepository());
 
   static const _devToken = String.fromEnvironment('STREETEYE_ACCESS_TOKEN');
   final _contributions = ContributionRepository(
     api: StreetEyeApi(),
-    store: ContributionStore(),
     sessions: FixedTokenSessionProvider.fromJwt(_devToken) ?? const NoSessionProvider(),
   );
-  late final _bumps = BumpRecorder(onBump: _contributions.recordBump);
+  late final _bumps = TripSensorService()
+    ..onBump = (_) {
+      _detected++;
+      unawaited(_contributions.refresh());
+    }
+    ..onError = (e) => setState(() => _sensorError = e);
+  int _detected = 0;
+  Object? _sensorError;
+  Timer? _sensorTimer;
 
   bool _running = false;
   GpsMode _gpsMode = GpsMode.moving;
@@ -76,7 +82,10 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
     _audio.init();
     _routes.addListener(_onRouteData);
     unawaited(_routes.restore());
-    _bumps.addListener(_refresh);
+    // The sensor service has no listeners: redraw its numbers while it records.
+    _sensorTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (_bumps.isRecording) _refresh();
+    });
     _contributions.addListener(_refresh);
     unawaited(_contributions.start());
     _location.onModeChanged = (mode) {
@@ -88,7 +97,7 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
       if (weak) _log('GPS signal weak');
     };
     _location.onPosition = (pos) {
-      _bumps.addFix(pos);
+      _bumps.onPosition(pos);
       setState(() {
         _status =
             'Lat: ${pos.latitude.toStringAsFixed(5)}, Lng: ${pos.longitude.toStringAsFixed(5)}\n'
@@ -143,13 +152,13 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
   String get _bumpText {
     final ignored = _bumps.ignored;
     final c = _contributions;
-    final error = _bumps.error ?? c.lastError;
+    final error = _sensorError ?? c.lastError;
     final retry = c.nextRetryAt;
-    final mount = _bumps.mounted ? 'máy đã cố định' : 'máy chưa cố định';
+    final mount = _bumps.isMounted ? 'máy đã cố định' : 'máy chưa cố định';
     return [
-      'Cảm biến xóc: ${_bumps.recording ? 'đang ghi, $mount' : 'tắt'}',
-      'Đỉnh chuyến này: ${_bumps.tripMaxG.toStringAsFixed(2)} g (ngưỡng ${BumpDetector.thresholdG} g)',
-      'Đã ghi ${_bumps.detected}, bỏ qua: chậm ${ignored[BumpIgnoreReason.slow]}, '
+      'Cảm biến xóc: ${_bumps.isRecording ? 'đang ghi, $mount' : 'tắt'}',
+      'Đỉnh chuyến này: ${_bumps.maxVerticalG.toStringAsFixed(2)} g (ngưỡng ${const BumpDetectorConfig().thresholdG} g)',
+      'Đã ghi $_detected, bỏ qua: chậm ${ignored[BumpIgnoreReason.slow]}, '
           'mất GPS ${ignored[BumpIgnoreReason.noGps]}, máy rung ${ignored[BumpIgnoreReason.notMounted]}',
       'Gửi lên server: ${c.count(OutboxStatus.queued)} chờ, ${c.count(OutboxStatus.sent)} đã gửi, '
           '${c.count(OutboxStatus.rejected)} bị từ chối${c.isSending ? ' (đang gửi...)' : ''}',
@@ -170,6 +179,7 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
   }
 
   Future<void> _startTrip() async {
+    _detected = 0;
     _bumps.startTrip();
     _log('Trip started, recording bumps');
     await _routes.startRoute(_demoRoute);
@@ -226,8 +236,8 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
   void dispose() {
     _routes.removeListener(_onRouteData);
     _routes.dispose();
-    _bumps.removeListener(_refresh);
-    _bumps.dispose();
+    _sensorTimer?.cancel();
+    unawaited(_bumps.endTrip());
     _contributions.removeListener(_refresh);
     _contributions.dispose();
     _location.stop();
@@ -255,7 +265,7 @@ class _RadarDebugScreenState extends State<RadarDebugScreen> {
               child: const Text('Start trip (demo route ĐHQG)'),
             ),
             ElevatedButton(
-              onPressed: _routes.route == null && !_bumps.recording ? null : _endTrip,
+              onPressed: _routes.route == null && !_bumps.isRecording ? null : _endTrip,
               child: const Text('End trip (clear route cache)'),
             ),
             ElevatedButton(

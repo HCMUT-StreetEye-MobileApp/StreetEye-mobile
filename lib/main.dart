@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'components/report/report_hooks.dart';
@@ -11,18 +10,17 @@ import 'services/adapters/p2_hooks.dart';
 import 'services/adapters/route_planner_service.dart';
 import 'services/adapters/streeteye_catalog_adapter.dart';
 import 'services/adapters/supabase_anon_session_provider.dart';
-import 'services/adapters/web_contribution_store.dart';
 import 'services/auth/api_session.dart';
 import 'services/contributions/contribution_repository.dart';
-import 'services/contributions/contribution_store.dart';
-import 'services/offline/offline_route_repository.dart';
-import 'services/offline/route_cache_store.dart';
+import 'services/offline/hazard_cache_repository.dart';
+import 'services/offline/local_db.dart';
+import 'services/offline/route_sync_service.dart';
 import 'services/offline/streeteye_api.dart';
 import 'services/preferences/app_preferences.dart';
 import 'services/radar/audio_radar_service.dart';
 import 'services/radar/geofence_engine.dart';
 import 'services/radar/location_service.dart';
-import 'services/sensors/bump_recorder.dart';
+import 'services/sensors/trip_sensor_service.dart';
 import 'state/landmark_card_controller.dart';
 import 'state/location_permission_controller.dart';
 import 'state/navigation_controller.dart';
@@ -57,10 +55,10 @@ class StreetEyeApp extends StatefulWidget {
 
 class _StreetEyeAppState extends State<StreetEyeApp> {
   late final StreetEyeEnv _env;
-  late final OfflineRouteRepository _offlineRoutes;
+  late final RouteSyncService _offlineRoutes;
   late final ContributionRepository _contributions;
   SupabaseAnonSessionProvider? _supabaseSessions;
-  late final BumpRecorder _bumpRecorder;
+  late final TripSensorService _tripSensors;
   late final LocationService _locationService;
   late final AudioRadarService _audioService;
   late final LocationPermissionController _permissionController;
@@ -76,9 +74,12 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
     final apiForRoutes = StreetEyeApi(baseUrl: _env.apiBaseUrl);
     final apiForContributions = StreetEyeApi(baseUrl: _env.apiBaseUrl);
 
-    _offlineRoutes = OfflineRouteRepository(
+    // One SQLite file for the route cache, the bumps waiting for review and
+    // the outbox.
+    final localDb = LocalDb.instance;
+    _offlineRoutes = RouteSyncService(
       api: apiForRoutes,
-      store: RouteCacheStore(),
+      cache: HazardCacheRepository(db: localDb),
     );
     final SessionProvider sessionProvider =
         FixedTokenSessionProvider.fromJwt(_env.devAccessToken) ??
@@ -91,11 +92,15 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
 
     _contributions = ContributionRepository(
       api: apiForContributions,
-      store: kIsWeb ? InMemoryContributionStore() : ContributionStore(),
+      db: localDb,
       sessions: sessionProvider,
       dataMode: _env.dataMode,
     );
-    _bumpRecorder = BumpRecorder(onBump: _contributions.recordBump);
+    // The sensors save each bump straight into LocalDb; the review list
+    // re-reads it.
+    _tripSensors = TripSensorService(db: localDb)
+      ..onBump = ((_) => unawaited(_contributions.refresh()))
+      ..onError = ((e) => debugPrint('Trip sensors: $e'));
     _locationService = LocationService();
     _audioService = AudioRadarService();
     _permissionController = LocationPermissionController();
@@ -119,7 +124,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       geofenceEngine: GeofenceEngine(),
       locationService: _locationService,
       audioService: _audioService,
-      bumpRecorder: _bumpRecorder,
+      tripSensors: _tripSensors,
       contributions: _contributions,
       permissionController: _permissionController,
       landmarkCardController: _landmarkCardController,
@@ -136,7 +141,6 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
     _navigationController.dispose();
     _landmarkCardController.dispose();
     _permissionController.dispose();
-    _bumpRecorder.dispose();
     _contributions.dispose();
     _supabaseSessions?.close();
     _offlineRoutes.dispose();
