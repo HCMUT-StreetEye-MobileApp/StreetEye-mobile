@@ -16,19 +16,22 @@ import 'services/offline/hazard_cache_repository.dart';
 import 'services/offline/local_db.dart';
 import 'services/offline/route_sync_service.dart';
 import 'services/offline/streeteye_api.dart';
+import 'services/photos/photo_upload_service.dart';
 import 'services/preferences/app_preferences.dart';
 import 'services/radar/audio_radar_service.dart';
 import 'services/radar/geofence_engine.dart';
 import 'services/radar/location_service.dart';
 import 'services/sensors/trip_sensor_service.dart';
+import 'services/trips/trip_history_store.dart';
 import 'state/landmark_card_controller.dart';
 import 'state/location_permission_controller.dart';
 import 'state/navigation_controller.dart';
 import 'theme/streeteye_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const StreetEyeApp());
+  final preferences = await AppPreferences.load();
+  runApp(StreetEyeApp(preferences: preferences));
 }
 
 class StreetEyeApp extends StatefulWidget {
@@ -55,8 +58,11 @@ class StreetEyeApp extends StatefulWidget {
 
 class _StreetEyeAppState extends State<StreetEyeApp> {
   late final StreetEyeEnv _env;
+  late final StreetEyeApi _reportApi;
   late final RouteSyncService _offlineRoutes;
   late final ContributionRepository _contributions;
+  late final PhotoUploadService _photoService;
+  late final TripHistoryStore _tripHistory;
   SupabaseAnonSessionProvider? _supabaseSessions;
   late final TripSensorService _tripSensors;
   late final LocationService _locationService;
@@ -73,10 +79,11 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
 
     final apiForRoutes = StreetEyeApi(baseUrl: _env.apiBaseUrl);
     final apiForContributions = StreetEyeApi(baseUrl: _env.apiBaseUrl);
+    _reportApi = StreetEyeApi(baseUrl: _env.apiBaseUrl);
 
-    // One SQLite file for the route cache, the bumps waiting for review and
-    // the outbox.
+    // One SQLite file for the route cache, bumps, trips, photos, and outbox.
     final localDb = LocalDb.instance;
+    _tripHistory = TripHistoryStore(db: localDb);
     _offlineRoutes = RouteSyncService(
       api: apiForRoutes,
       cache: HazardCacheRepository(db: localDb),
@@ -95,6 +102,12 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       db: localDb,
       sessions: sessionProvider,
       dataMode: _env.dataMode,
+    );
+    _photoService = PhotoUploadService(
+      api: _reportApi,
+      sessions: sessionProvider,
+      contributions: _contributions,
+      db: localDb,
     );
     // The sensors save each bump straight into LocalDb; the review list
     // re-reads it.
@@ -128,12 +141,24 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       contributions: _contributions,
       permissionController: _permissionController,
       landmarkCardController: _landmarkCardController,
+      preferences: widget.preferences,
+      tripHistory: _tripHistory,
       onWakelockToggle: (enabled) => WakelockPlus.toggle(enable: enabled),
     );
     _reportHooks = widget.reportHooks ??
-        buildReportHooks(_navigationController, emailAuth: _supabaseSessions);
+        buildReportHooks(
+          _navigationController,
+          emailAuth: _supabaseSessions,
+          api: _reportApi,
+          sessions: sessionProvider,
+          photoService: _photoService,
+          tripHistory: _tripHistory,
+          preferences: widget.preferences,
+          onSignOut: _supabaseSessions?.signOut,
+        );
 
     unawaited(_navigationController.initialize());
+    unawaited(_photoService.start());
   }
 
   @override
@@ -141,7 +166,9 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
     _navigationController.dispose();
     _landmarkCardController.dispose();
     _permissionController.dispose();
+    _photoService.dispose();
     _contributions.dispose();
+    _reportApi.close();
     _supabaseSessions?.close();
     _offlineRoutes.dispose();
     unawaited(_locationService.stop());

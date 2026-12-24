@@ -537,6 +537,16 @@ class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient
   }
 
   void close() => _client.close();
+
+  /// Clears the current session and persisted refresh token locally.
+  Future<void> signOut() async {
+    _session = null;
+    _refreshToken = null;
+    _email = null;
+    _isAnonymous = true;
+    _tokenLoaded = true;
+    await _tokenStore.delete();
+  }
 }
 
 class _AuthErrorInfo {

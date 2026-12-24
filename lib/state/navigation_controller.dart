@@ -13,11 +13,13 @@ import '../services/adapters/streeteye_catalog_adapter.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
 import '../services/offline/route_sync_service.dart';
+import '../services/preferences/app_preferences.dart';
 import '../services/radar/audio_radar_service.dart';
 import '../services/radar/geofence_engine.dart';
 import '../services/radar/location_service.dart';
 import '../services/radar/radar_models.dart';
 import '../services/sensors/trip_sensor_service.dart';
+import '../services/trips/trip_history_store.dart';
 import 'landmark_card_controller.dart';
 import 'location_permission_controller.dart';
 
@@ -64,8 +66,14 @@ class NavigationController extends ChangeNotifier {
     required this.permissionController,
     required this.landmarkCardController,
     this.onWakelockToggle,
+    this.preferences,
+    this.tripHistory,
     LandmarkPhotoEnrichmentService? photoEnricher,
   }) : _photoEnricher = photoEnricher ?? LandmarkPhotoEnrichmentService() {
+    if (preferences != null) {
+      _audioEnabled = preferences!.voiceAlertsEnabled;
+      _hazardAlertsEnabled = preferences!.hazardAlertsEnabled;
+    }
     offlineRoutes.addListener(_onOfflineRouteChanged);
     _wireLocationCallbacks();
   }
@@ -82,6 +90,8 @@ class NavigationController extends ChangeNotifier {
   final LocationPermissionController permissionController;
   final LandmarkCardController landmarkCardController;
   final Future<void> Function(bool enabled)? onWakelockToggle;
+  final AppPreferences? preferences;
+  final TripHistoryStore? tripHistory;
   final LandmarkPhotoEnrichmentService _photoEnricher;
 
   P1NavigationPhase _phase = P1NavigationPhase.explore;
@@ -134,6 +144,11 @@ class NavigationController extends ChangeNotifier {
   // Active Navigation state
   bool _isFollowingUser = true;
   bool _audioEnabled = true;
+  bool _hazardAlertsEnabled = true;
+  String? _activeTripId;
+  DateTime? _tripStartedAt;
+  double _tripDistanceMeters = 0;
+  Position? _lastTripPos;
   bool _isGpsWeak = false;
   bool _isSimulatedOffline = false;
   bool _isTrackingGps = false;
@@ -192,6 +207,7 @@ class NavigationController extends ChangeNotifier {
 
   bool get isFollowingUser => _isFollowingUser;
   bool get audioEnabled => _audioEnabled;
+  bool get hazardAlertsEnabled => _hazardAlertsEnabled;
   bool get isGpsWeak => _isGpsWeak;
   bool get isSimulatedOffline => _isSimulatedOffline;
   bool get isTrackingGps => _isTrackingGps;
@@ -270,6 +286,11 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
+    final prefs = preferences;
+    if (prefs != null) {
+      _audioEnabled = prefs.voiceAlertsEnabled;
+      _hazardAlertsEnabled = prefs.hazardAlertsEnabled;
+    }
     unawaited(contributions.start());
     if (!kIsWeb) {
       try {
@@ -439,6 +460,19 @@ class NavigationController extends ChangeNotifier {
     }
 
     if (!kIsWeb) tripSensors.onPosition(pos);
+    final prevPos = _lastTripPos;
+    if (prevPos != null) {
+      final stepM = GeofenceEngine.haversineMeters(
+        prevPos.latitude,
+        prevPos.longitude,
+        pos.latitude,
+        pos.longitude,
+      );
+      if (stepM.isFinite && stepM > 0 && stepM <= 200) {
+        _tripDistanceMeters += stepM;
+      }
+    }
+    _lastTripPos = pos;
     _updateRemainingEstimate(pos);
     _updateTurnProgression(pos);
 
@@ -508,8 +542,10 @@ class NavigationController extends ChangeNotifier {
     );
 
     for (final h in alerts) {
-      if (_audioEnabled && !kIsWeb) audioService.speakHazard(h);
-      _recentlyPassedHazard = h;
+      if (_hazardAlertsEnabled) {
+        if (_audioEnabled && !kIsWeb) audioService.speakHazard(h);
+        _recentlyPassedHazard = h;
+      }
     }
 
     final activeCue = landmarkCardController.state.activeCue;
@@ -523,7 +559,11 @@ class NavigationController extends ChangeNotifier {
       landmarkCardController.updateDistance(activeCue.maneuverId, dist);
     }
 
-    _updateApproachingHazardBanner(pos);
+    if (_hazardAlertsEnabled) {
+      _updateApproachingHazardBanner(pos);
+    } else {
+      _approachingHazard = null;
+    }
     _notify();
   }
 
@@ -894,10 +934,23 @@ class NavigationController extends ChangeNotifier {
 
   void setAudioEnabled(bool enabled) {
     _audioEnabled = enabled;
+    final prefs = preferences;
+    if (prefs != null) unawaited(prefs.setVoiceAlertsEnabled(enabled));
     _notify();
   }
 
   void toggleAudio() => setAudioEnabled(!_audioEnabled);
+
+  void setHazardAlertsEnabled(bool enabled) {
+    _hazardAlertsEnabled = enabled;
+    if (!enabled) {
+      _approachingHazard = null;
+      _recentlyPassedHazard = null;
+    }
+    final prefs = preferences;
+    if (prefs != null) unawaited(prefs.setHazardAlertsEnabled(enabled));
+    _notify();
+  }
 
   /// Starts active navigation mode: triggers P4 offline cache + bump recorder + live GPS.
   Future<void> startNavigation({bool allowWithoutGps = false}) async {
@@ -931,10 +984,13 @@ class NavigationController extends ChangeNotifier {
           )
         : null;
     landmarkCardController.reset();
+    _tripStartedAt = DateTime.now().toUtc();
+    _tripDistanceMeters = 0;
+    _lastTripPos = null;
+    _activeTripId = !kIsWeb ? tripSensors.startTrip() : newEventId();
     _notify();
 
     if (!kIsWeb) {
-      tripSensors.startTrip();
       if (!env.useMockData && !_isSimulatedOffline && route.distanceMeters <= 50000) {
         unawaited(offlineRoutes.startRoute(route.toRouteRequest()));
         unawaited(_prefetchOnlineLandmarkImages(activeTurnCues));
@@ -1042,6 +1098,32 @@ class NavigationController extends ChangeNotifier {
       await tripSensors.endTrip();
       if (offlineRoutes.route != null) {
         await offlineRoutes.endRoute();
+      }
+    }
+
+    final tripId = _activeTripId;
+    final startedAt = _tripStartedAt;
+    final distanceM = _tripDistanceMeters;
+    final destinationLabel = _selectedDestination?.name;
+    _activeTripId = null;
+    _tripStartedAt = null;
+    _tripDistanceMeters = 0;
+    _lastTripPos = null;
+    if (tripHistory != null && tripId != null && startedAt != null) {
+      try {
+        final bumpCount = await tripHistory!.bumpCountForTrip(tripId);
+        await tripHistory!.recordTrip(
+          TripRecord(
+            tripId: tripId,
+            startedAt: startedAt,
+            endedAt: DateTime.now().toUtc(),
+            distanceM: distanceM,
+            bumpCount: bumpCount,
+            destinationLabel: destinationLabel,
+          ),
+        );
+      } on Object {
+        // Non-fatal: do not block leaving navigation if trip summary write fails.
       }
     }
 
@@ -1280,6 +1362,7 @@ class NavigationController extends ChangeNotifier {
       roadRef: nextManeuver?.roadName ?? 'Tô Hiến Thành',
       confidenceScore: 84,
     );
+    if (!_hazardAlertsEnabled) return;
     _approachingHazard = ApproachingHazardNotice(
       hazard: hazard,
       distanceMeters: distanceMeters,
@@ -1331,16 +1414,19 @@ class NavigationController extends ChangeNotifier {
 
   Future<void> devSimulateBumpForPostRide() async {
     if (!env.devSimulationEnabled) return;
-    await contributions.recordBump(BumpCandidate(
-      id: newEventId(),
-      observedAt: DateTime.now().toUtc(),
-      latitude: _userLocation.latitude,
-      longitude: _userLocation.longitude,
-      accuracyM: 6,
-      headingDeg: _userHeadingDeg,
-      speedKmh: 24,
-      peakG: 2.9,
-    ));
+    await contributions.recordBump(
+      BumpCandidate(
+        id: newEventId(),
+        observedAt: DateTime.now().toUtc(),
+        latitude: _userLocation.latitude,
+        longitude: _userLocation.longitude,
+        accuracyM: 6,
+        headingDeg: _userHeadingDeg,
+        speedKmh: 24,
+        peakG: 2.9,
+      ),
+      tripId: _activeTripId ?? ContributionRepository.manualTripId,
+    );
   }
 
   void _notify() {

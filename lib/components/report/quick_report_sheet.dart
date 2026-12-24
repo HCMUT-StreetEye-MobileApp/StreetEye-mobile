@@ -267,7 +267,7 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
               ),
               const SizedBox(height: AppSpace.s8),
               Text(
-                'Không chọn → tự gửi “Chưa rõ loại” sau ${_c.countdownSeconds} giây · sửa loại được ở cuối chuyến',
+                'Không chọn → tự gửi “Chưa rõ loại” sau ${_c.countdownSeconds} giây · sửa loại được trong 30 phút khi có mạng',
                 style: AppText.body.copyWith(color: AppColors.textOnColor),
               ),
               const SizedBox(height: AppSpace.s20),

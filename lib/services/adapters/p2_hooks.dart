@@ -5,13 +5,17 @@ import '../contributions/contribution_repository.dart';
 import '../radar/radar_models.dart';
 
 /// Clean integration slots provided by P1 so P2 can plug in Quick Flag,
-/// Verification Bar, Hazard Detail, and Post-Ride Review without touching P1 map code.
+/// Verification Bar, Hazard Detail, Post-Ride Review, and primary tabs
+/// without touching P1 map code.
 class P2IntegrationHooks {
   const P2IntegrationHooks({
     this.onQuickFlagPressed,
     this.verificationBarBuilder,
     this.postRideTabBuilder,
     this.onHazardTap,
+    this.tripsTabBuilder,
+    this.contributionsTabBuilder,
+    this.profileTabBuilder,
   });
 
   /// Invoked when the rider taps the bottom-right red "Báo" FAB during navigation.
@@ -30,4 +34,20 @@ class P2IntegrationHooks {
   /// Optional handler invoked when the rider taps a single hazard pin on the
   /// map or route preview. When null, P1 shows its default detail sheet.
   final void Function(BuildContext context, EnrichedHazard hazard)? onHazardTap;
+
+  /// Optional Trips tab builder. When all three primary tab builders are supplied,
+  /// the shell switches to the 4-tab layout using `AppBottomNav`.
+  final Widget Function(BuildContext context, VoidCallback onStartTrip)? tripsTabBuilder;
+
+  /// Optional Contributions tab builder.
+  final Widget Function(BuildContext context, ContributionRepository contributions)?
+      contributionsTabBuilder;
+
+  /// Optional Profile/Settings tab builder.
+  final Widget Function(BuildContext context)? profileTabBuilder;
+
+  bool get hasPrimaryTabs =>
+      tripsTabBuilder != null &&
+      contributionsTabBuilder != null &&
+      profileTabBuilder != null;
 }

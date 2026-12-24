@@ -107,9 +107,11 @@ class OutboxSyncService {
     unawaited(flush());
   }
 
-  /// P2 gọi khi người dùng bấm Xác nhận một cú xóc. Chuyển từ bump_events sang outbox
-  /// trong một transaction nên không mất và không vào hàng đợi hai lần.
-  /// Trả về false nếu cú xóc đã được xử lý trước đó.
+  /// P2 gọi khi người dùng bấm Xác nhận một cú xóc hoặc gửi bản nháp GPS yếu.
+  /// Chuyển từ bump_events sang outbox trong một transaction nên không mất và
+  /// không vào hàng đợi hai lần. Bản nháp GPS yếu được gửi bằng [Contribution.quickFlag]
+  /// (`source = 'manual'`, `classification_method = 'chosen'`, không kèm `peak_accel_g`).
+  /// Trả về false nếu dòng đã được xử lý trước đó.
   Future<bool> confirmBump(String eventId, {HazardType hazardType = HazardType.pothole}) async {
     final now = _now();
     final db = await _db.database;
@@ -117,8 +119,26 @@ class OutboxSyncService {
       final rows =
           await txn.query('bump_events', where: 'event_id = ?', whereArgs: [eventId]);
       if (rows.isEmpty) return false;
-      final item = Contribution.sensorReport(bumpFromRow(rows.single),
-          confirmedAt: now, dataMode: dataMode, hazardType: hazardType);
+      final row = rows.single;
+      final bump = bumpFromRow(row);
+      final isDraft = bump.isManualDraft || (bump.peakG <= 0 && row['trip_id'] == 'manual');
+      final item = isDraft
+          ? Contribution.quickFlag(
+              id: bump.id,
+              dataMode: dataMode,
+              latitude: bump.latitude,
+              longitude: bump.longitude,
+              accuracyM: bump.accuracyM,
+              headingDeg: bump.headingDeg,
+              observedAt: bump.observedAt,
+              hazardType: hazardType,
+            )
+          : Contribution.sensorReport(
+              bump,
+              confirmedAt: now,
+              dataMode: dataMode,
+              hazardType: hazardType,
+            );
       await txn.delete('bump_events', where: 'event_id = ?', whereArgs: [eventId]);
       await txn.insert('outbox', item.toRow(now), conflictAlgorithm: ConflictAlgorithm.ignore);
       return true;
@@ -129,6 +149,10 @@ class OutboxSyncService {
     }
     return moved;
   }
+
+  /// Sends a saved weak-GPS manual draft with the rider's chosen hazard type.
+  Future<bool> confirmManualDraft(String eventId, {required HazardType hazardType}) =>
+      confirmBump(eventId, hazardType: hazardType);
 
   /// P2 gọi khi người dùng bấm Bỏ qua: xóa hẳn, không bao giờ gửi đi.
   Future<void> dismissBump(String eventId) async {
@@ -288,6 +312,7 @@ Map<String, Object?> bumpToRow(BumpCandidate bump, String tripId) => {
       'speed_kmh': bump.speedKmh,
       'peak_g': bump.peakG,
       'detected_at': bump.observedAt.millisecondsSinceEpoch,
+      'source': bump.source.dbValue,
     };
 
 /// Đọc một dòng của bảng bump_events.
@@ -300,4 +325,5 @@ BumpCandidate bumpFromRow(Map<String, Object?> row) => BumpCandidate(
       headingDeg: row['heading'] as double?,
       speedKmh: row['speed_kmh'] as double?,
       peakG: row['peak_g'] as double,
+      source: BumpSource.fromDb(row['source'] as String?),
     );

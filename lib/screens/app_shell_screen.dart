@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/adapters/p2_hooks.dart';
 import '../state/navigation_controller.dart';
 import '../theme/streeteye_tokens.dart';
+import '../ui/widgets/app_bottom_nav.dart';
 import 'active_navigation_screen.dart';
 import 'find_route_screen.dart';
 import 'post_ride_placeholder_screen.dart';
@@ -58,14 +59,21 @@ class _StreetEyeAppShellState extends State<StreetEyeAppShell> {
     setState(() => _tabIndex = 1);
   }
 
+  void _openMapTab() {
+    setState(() => _tabIndex = 0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final hasFourTabs = widget.p2Hooks.hasPrimaryTabs;
     return ListenableBuilder(
       listenable: Listenable.merge([c, c.contributions]),
       builder: (context, _) {
         final isNavigating = c.phase == P1NavigationPhase.navigating;
         final pendingBumpsCount = c.contributions.pendingBumps.length;
+        final maxIndex = hasFourTabs ? 3 : 1;
+        final safeTabIndex = _tabIndex.clamp(0, maxIndex);
 
         final findRouteBody = switch (c.phase) {
           P1NavigationPhase.explore => FindRouteScreen(
@@ -86,17 +94,27 @@ class _StreetEyeAppShellState extends State<StreetEyeAppShell> {
             ),
         };
 
-        final postRideBody = widget.p2Hooks.postRideTabBuilder?.call(
-              context,
-              c.contributions,
-            ) ??
-            PostRideBridgeScreen(contributions: c.contributions);
+        final List<Widget> tabChildren = hasFourTabs
+            ? [
+                findRouteBody,
+                widget.p2Hooks.tripsTabBuilder!(context, _openMapTab),
+                widget.p2Hooks.contributionsTabBuilder!(context, c.contributions),
+                widget.p2Hooks.profileTabBuilder!(context),
+              ]
+            : [
+                findRouteBody,
+                widget.p2Hooks.postRideTabBuilder?.call(
+                      context,
+                      c.contributions,
+                    ) ??
+                    PostRideBridgeScreen(contributions: c.contributions),
+              ];
 
         return PopScope(
-          canPop: _tabIndex == 0 && c.phase == P1NavigationPhase.explore,
+          canPop: safeTabIndex == 0 && c.phase == P1NavigationPhase.explore,
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;
-            if (_tabIndex != 0) {
+            if (safeTabIndex != 0) {
               setState(() => _tabIndex = 0);
               return;
             }
@@ -111,43 +129,48 @@ class _StreetEyeAppShellState extends State<StreetEyeAppShell> {
             body: isNavigating
                 ? findRouteBody
                 : IndexedStack(
-                    index: _tabIndex,
-                    children: [findRouteBody, postRideBody],
+                    index: safeTabIndex,
+                    children: tabChildren,
                   ),
             bottomNavigationBar: isNavigating
                 ? null
-                : Container(
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        top: BorderSide(color: StreetEyeColors.borderLight),
+                : hasFourTabs
+                    ? AppBottomNav(
+                        current: AppTab.values[safeTabIndex],
+                        onSelect: (tab) => setState(() => _tabIndex = tab.index),
+                      )
+                    : Container(
+                        decoration: const BoxDecoration(
+                          border: Border(
+                            top: BorderSide(color: StreetEyeColors.borderLight),
+                          ),
+                        ),
+                        child: NavigationBar(
+                          selectedIndex: safeTabIndex,
+                          onDestinationSelected: (idx) =>
+                              setState(() => _tabIndex = idx),
+                          destinations: [
+                            const NavigationDestination(
+                              icon: Icon(Icons.map_outlined),
+                              selectedIcon: Icon(Icons.map_rounded),
+                              label: 'Tìm đường',
+                            ),
+                            NavigationDestination(
+                              icon: Badge(
+                                isLabelVisible: pendingBumpsCount > 0,
+                                label: Text('$pendingBumpsCount'),
+                                child: const Icon(Icons.history_outlined),
+                              ),
+                              selectedIcon: Badge(
+                                isLabelVisible: pendingBumpsCount > 0,
+                                label: Text('$pendingBumpsCount'),
+                                child: const Icon(Icons.history_rounded),
+                              ),
+                              label: 'Sau chuyến',
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    child: NavigationBar(
-                      selectedIndex: _tabIndex,
-                      onDestinationSelected: (idx) =>
-                          setState(() => _tabIndex = idx),
-                      destinations: [
-                        const NavigationDestination(
-                          icon: Icon(Icons.map_outlined),
-                          selectedIcon: Icon(Icons.map_rounded),
-                          label: 'Tìm đường',
-                        ),
-                        NavigationDestination(
-                          icon: Badge(
-                            isLabelVisible: pendingBumpsCount > 0,
-                            label: Text('$pendingBumpsCount'),
-                            child: const Icon(Icons.history_outlined),
-                          ),
-                          selectedIcon: Badge(
-                            isLabelVisible: pendingBumpsCount > 0,
-                            label: Text('$pendingBumpsCount'),
-                            child: const Icon(Icons.history_rounded),
-                          ),
-                          label: 'Sau chuyến',
-                        ),
-                      ],
-                    ),
-                  ),
           ),
         );
       },
