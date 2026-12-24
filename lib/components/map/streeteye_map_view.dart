@@ -39,6 +39,7 @@ class StreetEyeMapView extends StatefulWidget {
     this.onMapTap,
     this.onAlternativeRouteTap,
     this.onViewportChanged,
+    this.onHazardTap,
     this.disableNetworkTiles = false,
   });
 
@@ -68,6 +69,7 @@ class StreetEyeMapView extends StatefulWidget {
   final ValueChanged<GeoPoint>? onMapTap;
   final VoidCallback? onAlternativeRouteTap;
   final ValueChanged<GeoBounds>? onViewportChanged;
+  final void Function(BuildContext context, EnrichedHazard hazard)? onHazardTap;
   final bool disableNetworkTiles;
 
   @override
@@ -175,9 +177,17 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
   }
 
   void _handleClusterTap(HazardCluster cluster) {
+    final onHazardTap = widget.onHazardTap;
+    if (!cluster.isCluster && onHazardTap != null) {
+      onHazardTap(context, cluster.primaryHazard);
+      return;
+    }
     HazardDetailSheet.show(
       context,
       cluster: cluster,
+      onHazardTap: onHazardTap == null
+          ? null
+          : (hazard) => onHazardTap(context, hazard),
       onZoomToCluster: cluster.isCluster
           ? () {
               final nextZoom = (_currentZoom + 2.0).clamp(15.0, 17.8);

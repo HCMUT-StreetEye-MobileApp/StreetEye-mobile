@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import '../models/p1_hazard_models.dart';
 import '../models/p1_route_models.dart';
 import '../services/radar/geofence_engine.dart';
 import '../state/location_permission_controller.dart';
@@ -21,10 +22,12 @@ class FindRouteScreen extends StatefulWidget {
   const FindRouteScreen({
     super.key,
     required this.controller,
+    this.onHazardTap,
     this.disableNetworkTiles = false,
   });
 
   final NavigationController controller;
+  final void Function(BuildContext context, EnrichedHazard hazard)? onHazardTap;
   final bool disableNetworkTiles;
 
   @override
@@ -91,6 +94,7 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
                 selectedMapPin: tapped?.location,
                 hazards: c.viewportHazards,
                 cameraResetVersion: c.cameraMoveVersion + _localCameraReset,
+                onHazardTap: widget.onHazardTap,
                 onMapTap: _searchSheetOpen
                     ? null
                     : (point) {

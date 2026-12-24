@@ -70,10 +70,12 @@ class _StreetEyeAppShellState extends State<StreetEyeAppShell> {
         final findRouteBody = switch (c.phase) {
           P1NavigationPhase.explore => FindRouteScreen(
               controller: c,
+              onHazardTap: widget.p2Hooks.onHazardTap,
               disableNetworkTiles: widget.disableNetworkTiles,
             ),
           P1NavigationPhase.routePreview => RoutePreviewScreen(
               controller: c,
+              onHazardTap: widget.p2Hooks.onHazardTap,
               disableNetworkTiles: widget.disableNetworkTiles,
             ),
           P1NavigationPhase.navigating => ActiveNavigationScreen(
