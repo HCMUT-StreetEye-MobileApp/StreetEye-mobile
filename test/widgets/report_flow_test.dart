@@ -31,6 +31,8 @@ import 'package:streeteye_test/state/landmark_card_controller.dart';
 import 'package:streeteye_test/state/location_permission_controller.dart';
 import 'package:streeteye_test/state/navigation_controller.dart';
 import 'package:streeteye_test/theme/streeteye_theme.dart';
+import 'package:streeteye_test/ui/widgets/app_button.dart';
+import 'package:streeteye_test/ui/widgets/app_icon.dart';
 import '../helpers/temp_database.dart';
 
 class _Session implements SessionProvider {
@@ -80,6 +82,14 @@ MockClient _acceptingServer() => MockClient((req) async {
     });
 
 MockClient _offlineServer() => MockClient((_) async => throw const SocketException('no internet'));
+
+/// Online, but the server cannot store contributions right now.
+MockClient _busyServer() => MockClient((_) async => http.Response(
+      jsonEncode({
+        'error': {'code': 'SERVICE_UNAVAILABLE', 'message': 'Contribution database unavailable.'},
+      }),
+      503,
+    ));
 
 ContributionRepository _repo(MockClient client) {
   final repo = ContributionRepository(
@@ -175,6 +185,40 @@ void main() {
       expect(repo.pendingBumps, hasLength(1));
       expect(find.text('Lưu báo cáo để xem lại?'), findsNothing);
     });
+
+    testWidgets('Server 503 says "Máy chủ đang bận", not "chờ mạng"', (tester) async {
+      _phoneViewport(tester);
+      // Disposed by hand: its retry timer must stop before the test ends.
+      final repo = ContributionRepository(
+        api: StreetEyeApi(baseUrl: 'https://api.test', client: _busyServer()),
+        store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+        sessions: _Session(),
+      );
+      late QuickReportController c;
+      await tester.pumpWidget(_sheetHost(() => c = QuickReportController(
+            repository: repo,
+            fix: const QuickReportFix(latitude: 10.880, longitude: 106.799, accuracyM: 6),
+            dataMode: 'demo',
+          )));
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.text('Ổ gà'));
+      await _waitUntil(
+        tester,
+        () => c.phase == QuickReportPhase.waitingNetwork && !repo.isSending && repo.lastError != null,
+      );
+      await tester.pump();
+
+      expect(find.text('Máy chủ đang bận'), findsOneWidget);
+      expect(find.text('Đang chờ mạng để gửi'), findsNothing);
+      expect(repo.items.single.status, OutboxStatus.queued, reason: 'kept for the automatic retry');
+
+      await tester.tap(find.text('Về dẫn đường'));
+      await tester.pumpAndSettle();
+      repo.dispose();
+    });
   });
 
   testWidgets('Post-pass card closes itself after 5 s without a vote', (tester) async {
@@ -196,6 +240,33 @@ void main() {
     await tester.pump(const Duration(seconds: 1, milliseconds: 100));
     expect(dismissed, 1);
     expect(voted, isNull);
+  });
+
+  testWidgets('Post-pass card drops button icons in a narrow slot so the labels fit', (tester) async {
+    Future<void> pumpAt(double width) => tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: width,
+                child: PostPassVerificationCard(
+                  hazard: HazardPoint(id: 'h1', type: 'pothole', severity: 'high', lat: 10.88, lng: 106.8, alertEligible: true),
+                  onVote: (_) {},
+                  onDismiss: () {},
+                ),
+              ),
+            ),
+          ),
+        ));
+    final buttonIcons = find.descendant(of: find.byType(AppButton), matching: find.byType(AppIcon));
+
+    // Navigation gives the card the screen width minus room for "Báo" (~280 dp).
+    await pumpAt(280);
+    expect(buttonIcons, findsNothing);
+    expect(find.text('Vẫn còn'), findsOneWidget);
+    expect(find.text('Đã hết'), findsOneWidget);
+
+    await pumpAt(400);
+    expect(buttonIcons, findsNWidgets(2));
   });
 
   group('Post-ride review tab (TASK-09 UI)', () {
@@ -256,6 +327,34 @@ void main() {
       expect(find.text('Báo nhanh · Ổ gà · Chờ mạng'), findsOneWidget);
       expect(find.text('1 báo cáo đã lưu trên máy · sẽ tự gửi khi có mạng.'), findsOneWidget);
       expect(find.text('Thử gửi'), findsOneWidget);
+    });
+
+    testWidgets('Server 503: queued report waits for the server, not the network', (tester) async {
+      _phoneViewport(tester);
+      final repo = _repo(_busyServer());
+      await tester.runAsync(() async {
+        await repo.start();
+        await repo.enqueue(Contribution.quickFlag(
+          dataMode: 'demo',
+          latitude: 10.88,
+          longitude: 106.8,
+          accuracyM: 6,
+          headingDeg: null,
+          observedAt: DateTime.utc(2026, 12, 25, 3),
+          hazardType: HazardType.pothole,
+        ));
+      });
+
+      await tester.pumpWidget(MaterialApp(home: PostRideReviewScreen(contributions: repo)));
+      await _waitUntil(tester, () => !repo.isSending);
+      await tester.pump();
+
+      expect(find.text('Báo nhanh · Ổ gà · Chờ máy chủ'), findsOneWidget);
+      expect(
+        find.text('1 báo cáo đã lưu trên máy · máy chủ đang bận, sẽ tự gửi lại sau.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('khi có mạng'), findsNothing);
     });
   });
 

@@ -107,6 +107,10 @@ class QuickReportController extends ChangeNotifier {
   bool get isWeakGps =>
       capturedFix?.accuracyM != null && capturedFix!.accuracyM! > weakGpsAccuracyMeters;
   int get queuedCount => _repository.count(OutboxStatus.queued);
+
+  /// While [QuickReportPhase.waitingNetwork]: the rider is online but the
+  /// server asked to retry later, so the sheet must not say "no network".
+  bool get serverBusy => isServerBusy(_repository);
   ReportReceipt? get receipt => _receipt;
   String? get rejectionCode => _rejectionCode;
 

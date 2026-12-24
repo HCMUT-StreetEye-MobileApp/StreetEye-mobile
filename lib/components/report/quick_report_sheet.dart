@@ -144,6 +144,10 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
             QuickReportPhase.choosing => _buildNoLocationCard(),
             QuickReportPhase.sending => _buildSending(),
             QuickReportPhase.accepted => _buildAccepted(),
+            QuickReportPhase.waitingNetwork when _c.serverBusy => _buildWaiting(
+                title: 'Máy chủ đang bận',
+                detail: 'Báo cáo đã lưu cục bộ (mã ${_short(_c.capturedEventId)}) và sẽ tự gửi lại sau.',
+              ),
             QuickReportPhase.waitingNetwork => _buildWaiting(
                 title: 'Đang chờ mạng để gửi',
                 detail: 'Báo cáo đã lưu cục bộ (mã ${_short(_c.capturedEventId)}) và sẽ tự gửi lại khi có mạng.',

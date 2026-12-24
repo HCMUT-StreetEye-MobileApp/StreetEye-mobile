@@ -113,13 +113,16 @@ Future<void> _votePostPass(
         message: 'Server từ chối (${item?.result ?? "REJECTED"}).',
       );
     case OutboxStatus.queued || null:
+      final serverBusy = isServerBusy(c.contributions);
       showAppToast(
         context,
-        type: AppToastType.offline,
+        type: serverBusy ? AppToastType.info : AppToastType.offline,
         title: 'Đã lưu phiếu trên máy',
         message: c.contributions.waitingForLogin
             ? 'Sẽ gửi sau khi đăng nhập lại.'
-            : 'Đang offline · sẽ tự gửi khi có mạng.',
+            : serverBusy
+                ? 'Máy chủ đang bận · sẽ tự gửi lại sau.'
+                : 'Đang offline · sẽ tự gửi khi có mạng.',
       );
   }
 }
