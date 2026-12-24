@@ -85,9 +85,14 @@ void showAppToast(
       right: AppSpace.screenMargin,
       top: MediaQuery.paddingOf(context).top + AppSpace.s16,
       child: IgnorePointer(
-        child: Semantics(
-          liveRegion: true,
-          child: AppToast(type: type, title: title, message: message),
+        // Overlay entries sit outside any Scaffold: without a Material the
+        // texts get the yellow "missing text style" underline.
+        child: Material(
+          type: MaterialType.transparency,
+          child: Semantics(
+            liveRegion: true,
+            child: AppToast(type: type, title: title, message: message),
+          ),
         ),
       ),
     ),
