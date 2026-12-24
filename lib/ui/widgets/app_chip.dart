@@ -24,19 +24,22 @@ class AppChip extends StatelessWidget {
         child: SizedBox(
           height: 48,
           child: Center(
+            widthFactor: 1,
             child: Container(
               height: 36,
               padding: const EdgeInsets.symmetric(horizontal: 14),
-              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: selected ? AppColors.textPrimary : AppColors.bgSurface,
                 borderRadius: BorderRadius.circular(18),
                 border: selected ? null : Border.all(color: AppColors.borderDefault),
                 boxShadow: AppShadows.low,
               ),
-              child: Text(
-                label,
-                style: AppText.label.copyWith(color: selected ? AppColors.textOnColor : AppColors.textPrimary),
+              child: Center(
+                widthFactor: 1,
+                child: Text(
+                  label,
+                  style: AppText.label.copyWith(color: selected ? AppColors.textOnColor : AppColors.textPrimary),
+                ),
               ),
             ),
           ),

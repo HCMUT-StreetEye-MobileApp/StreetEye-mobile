@@ -37,8 +37,21 @@ double? cleanHeading(double? heading) {
   return heading % 360;
 }
 
-/// A strong bump picked up by the accelerometer, waiting for the rider to
-/// confirm or dismiss it after the trip. It never leaves the phone unconfirmed.
+/// Origin of a row waiting in `bump_events`.
+enum BumpSource {
+  sensor('sensor'),
+  manualDraft('manual_draft');
+
+  const BumpSource(this.dbValue);
+  final String dbValue;
+
+  static BumpSource fromDb(String? raw) =>
+      raw == manualDraft.dbValue ? manualDraft : sensor;
+}
+
+/// A strong bump picked up by the accelerometer (or a weak-GPS quick-report
+/// draft), waiting for the rider to confirm or dismiss it after the trip.
+/// It never leaves the phone unconfirmed.
 class BumpCandidate {
   const BumpCandidate({
     required this.id,
@@ -49,6 +62,7 @@ class BumpCandidate {
     required this.headingDeg,
     required this.speedKmh,
     required this.peakG,
+    this.source = BumpSource.sensor,
   });
 
   factory BumpCandidate.fromRow(Map<String, Object?> row) => BumpCandidate(
@@ -60,6 +74,7 @@ class BumpCandidate {
         headingDeg: row['heading_deg'] as double?,
         speedKmh: row['speed_kmh'] as double?,
         peakG: row['peak_accel_g'] as double,
+        source: BumpSource.fromDb(row['source'] as String?),
       );
 
   /// Also the client_event_id once confirmed.
@@ -74,6 +89,11 @@ class BumpCandidate {
   /// Peak vertical acceleration, gravity included.
   final double peakG;
 
+  /// Distinguishes accelerometer bumps from weak-GPS quick-report drafts.
+  final BumpSource source;
+
+  bool get isManualDraft => source == BumpSource.manualDraft;
+
   Map<String, Object?> toRow() => {
         'id': id,
         'observed_at': observedAt.millisecondsSinceEpoch,
@@ -83,6 +103,7 @@ class BumpCandidate {
         'heading_deg': headingDeg,
         'speed_kmh': speedKmh,
         'peak_accel_g': peakG,
+        'source': source.dbValue,
       };
 }
 

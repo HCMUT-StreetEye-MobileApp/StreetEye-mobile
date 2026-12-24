@@ -158,6 +158,7 @@ class QuickReportController extends ChangeNotifier {
         headingDeg: cleanHeading(fix.headingDeg),
         speedKmh: fix.speedKmh,
         peakG: 0,
+        source: BumpSource.manualDraft,
       ),
     );
     _phase = QuickReportPhase.savedDraft;

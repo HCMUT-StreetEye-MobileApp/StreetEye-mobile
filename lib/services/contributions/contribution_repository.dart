@@ -106,6 +106,36 @@ class ContributionRepository extends ChangeNotifier {
     await _reload();
   }
 
+  /// Sends a weak-GPS manual draft as a `manual` quick flag with the chosen type.
+  Future<void> confirmManualDraft(String id, {required HazardType hazardType}) async {
+    await _outbox.confirmManualDraft(id, hazardType: hazardType);
+    await _outbox.idle;
+    await _reload();
+  }
+
+  /// Returns `bump_events` rows scoped to [tripId] (plus manual drafts when
+  /// [includeManualDrafts] is true).
+  Future<List<BumpCandidate>> bumpsForTrip(
+    String tripId, {
+    bool includeManualDrafts = true,
+  }) async {
+    final db = await _db.database;
+    final rows = includeManualDrafts
+        ? await db.query(
+            'bump_events',
+            where: 'trip_id = ? OR source = ?',
+            whereArgs: [tripId, BumpSource.manualDraft.dbValue],
+            orderBy: 'detected_at, event_id',
+          )
+        : await db.query(
+            'bump_events',
+            where: 'trip_id = ?',
+            whereArgs: [tripId],
+            orderBy: 'detected_at, event_id',
+          );
+    return rows.map(bumpFromRow).toList(growable: false);
+  }
+
   /// The rider dismissed the bump: it is deleted and never sent.
   Future<void> dismissBump(String id) async {
     await _outbox.dismissBump(id);

@@ -1,11 +1,20 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:geolocator/geolocator.dart';
+import '../../screens/contributions_screen.dart';
 import '../../screens/email_sign_in_screen.dart';
 import '../../screens/post_ride_review_screen.dart';
+import '../../screens/profile_screen.dart';
+import '../../screens/trips_screen.dart';
 import '../../services/adapters/p2_hooks.dart';
 import '../../services/adapters/supabase_anon_session_provider.dart';
+import '../../services/auth/api_session.dart';
 import '../../services/contributions/contribution.dart';
+import '../../services/offline/streeteye_api.dart';
+import '../../services/photos/photo_upload_service.dart';
+import '../../services/preferences/app_preferences.dart';
 import '../../services/radar/radar_models.dart';
+import '../../services/trips/trip_history_store.dart';
 import '../../state/navigation_controller.dart';
 import '../../ui/widgets/app_toast.dart';
 import 'hazard_detail_panel.dart';
@@ -14,18 +23,26 @@ import 'quick_report_controller.dart';
 import 'quick_report_sheet.dart';
 import 'report_receipt.dart';
 
-/// Fills [P2IntegrationHooks] with the report and verification screens:
+/// Fills [P2IntegrationHooks] with the report, verification, and tab screens:
 /// - `onQuickFlagPressed`: 1-tap Quick Flag with 4-second countdown and send
 ///   status (TASK-07).
 /// - `verificationBarBuilder`: "Vẫn còn / Đã hết" card after passing a hazard,
 ///   with a toast for sent / saved offline / rejected.
-/// - `postRideTabBuilder`: post-ride review to confirm or skip bumps and see
-///   what was sent (TASK-09 UI).
+/// - `postRideTabBuilder`: post-ride review to confirm or skip bumps, send
+///   manual weak-GPS drafts, edit unknown report types, and attach photos.
 /// - `onHazardTap`: hazard detail panel with live stats, approved photos, and
 ///   persistent vote status.
+/// - `tripsTabBuilder`, `contributionsTabBuilder`, `profileTabBuilder`:
+///   primary 4-tab layout when [tripHistory] is supplied.
 P2IntegrationHooks buildReportHooks(
   NavigationController controller, {
   EmailOtpAuthClient? emailAuth,
+  StreetEyeApi? api,
+  SessionProvider? sessions,
+  PhotoUploadService? photoService,
+  TripHistoryStore? tripHistory,
+  AppPreferences? preferences,
+  Future<void> Function()? onSignOut,
 }) {
   return P2IntegrationHooks(
     onQuickFlagPressed: (context, position, dataMode) =>
@@ -39,7 +56,12 @@ P2IntegrationHooks buildReportHooks(
         onDismiss: controller.clearRecentlyPassedHazard,
       );
     },
-    postRideTabBuilder: (context, contributions) => PostRideReviewScreen(contributions: contributions),
+    postRideTabBuilder: (context, contributions) => PostRideReviewScreen(
+      contributions: contributions,
+      api: api,
+      sessions: sessions,
+      photoService: photoService,
+    ),
     onHazardTap: (context, hazard) => HazardDetailPanel.show(
       context,
       hazard: hazard,
@@ -48,7 +70,88 @@ P2IntegrationHooks buildReportHooks(
       userLocation: controller.userLocation,
       currentPosition: controller.currentPosition,
     ),
+    tripsTabBuilder: tripHistory == null
+        ? null
+        : (context, onStartTrip) => TripsScreen(
+              tripHistory: tripHistory,
+              contributions: controller.contributions,
+              onStartTrip: onStartTrip,
+              api: api,
+              sessions: sessions,
+              photoService: photoService,
+            ),
+    contributionsTabBuilder: tripHistory == null
+        ? null
+        : (context, contributions) => ContributionsScreen(
+              contributions: contributions,
+              api: api,
+              sessions: sessions,
+              emailAuth: emailAuth,
+              photoService: photoService,
+              onSignInTap: emailAuth == null
+                  ? null
+                  : () => _signInFromTab(context, controller, emailAuth),
+            ),
+    profileTabBuilder: tripHistory == null
+        ? null
+        : (context) => ListenableBuilder(
+              listenable: Listenable.merge([controller, controller.contributions]),
+              builder: (context, _) => ProfileScreen(
+                voiceAlertsEnabled: controller.audioEnabled,
+                hazardAlertsEnabled: controller.hazardAlertsEnabled,
+                onVoiceAlertsChanged: controller.setAudioEnabled,
+                onHazardAlertsChanged: controller.setHazardAlertsEnabled,
+                preferences: preferences ?? controller.preferences,
+                accountEmail: emailAuth?.currentEmail,
+                isAnonymous: emailAuth?.isAnonymous ?? true,
+                queuedCount: controller.contributions.count(OutboxStatus.queued),
+                onSignInTap: emailAuth == null
+                    ? null
+                    : () => unawaited(_signInFromTab(context, controller, emailAuth)),
+                onSignOutTap: onSignOut == null
+                    ? null
+                    : () => unawaited(_signOutFromTab(controller, onSignOut)),
+              ),
+            ),
   );
+}
+
+Future<void> _signInFromTab(
+  BuildContext context,
+  NavigationController c,
+  EmailOtpAuthClient auth,
+) async {
+  final expectedUserId = auth.currentUserId;
+  final queuedBefore = c.contributions.count(OutboxStatus.queued);
+  final verified = await EmailSignInFlow.show(
+    context,
+    auth: auth,
+    queuedCount: queuedBefore,
+    initialEmail: auth.currentEmail,
+    expectedUserId: expectedUserId,
+    preferredMode: !auth.isAnonymous ? OtpFlowMode.existingAccount : null,
+    title: 'Đăng nhập bằng email',
+  );
+  if (verified == null) return;
+  await c.contributions.flush();
+  await c.contributions.refresh();
+  if (!context.mounted) return;
+  showAppToast(
+    context,
+    type: AppToastType.success,
+    title: 'Đã đăng nhập',
+    message: verified.accountSwitched
+        ? 'Đã chuyển sang tài khoản ${verified.email}.'
+        : 'Tài khoản ${verified.email} đã sẵn sàng.',
+  );
+}
+
+Future<void> _signOutFromTab(
+  NavigationController c,
+  Future<void> Function() onSignOut,
+) async {
+  await onSignOut();
+  await c.contributions.refresh();
 }
 
 Future<void> _openQuickReport(

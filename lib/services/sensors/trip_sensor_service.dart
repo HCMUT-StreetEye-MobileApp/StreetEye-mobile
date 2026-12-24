@@ -179,6 +179,7 @@ class TripSensorService {
         'speed_kmh': bump.fix.speedKmh,
         'peak_g': bump.peakG,
         'detected_at': bump.time.millisecondsSinceEpoch,
+        'source': BumpSource.sensor.dbValue,
       });
     } on Exception catch (e) {
       onError?.call(e);
