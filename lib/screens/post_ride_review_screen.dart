@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import '../components/report/report_receipt.dart';
+import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/auth/api_session.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
@@ -19,6 +20,7 @@ import '../ui/widgets/app_top_bar.dart';
 import '../ui/widgets/bump_card.dart';
 import '../ui/widgets/trip_status.dart';
 import 'evidence_photo_screen.dart';
+import 'saved_report_review_screen.dart';
 
 /// Post-ride review screen to confirm/skip accelerometer bumps, classify and
 /// send weak-GPS manual drafts, update `unknown` quick reports within the edit
@@ -30,6 +32,7 @@ class PostRideReviewScreen extends StatefulWidget {
     this.tripId,
     this.api,
     this.sessions,
+    this.emailAuth,
     this.photoService,
     this.connectivity,
     this.isOnlineOverride,
@@ -45,6 +48,7 @@ class PostRideReviewScreen extends StatefulWidget {
   final String? tripId;
   final StreetEyeApi? api;
   final SessionProvider? sessions;
+  final EmailOtpAuthClient? emailAuth;
   final PhotoUploadService? photoService;
   final Stream<List<ConnectivityResult>>? connectivity;
   final bool? isOnlineOverride;
@@ -516,7 +520,31 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
               style: AppText.caption.copyWith(color: AppColors.textSecondary),
             ),
           ],
-          const SizedBox(height: AppSpace.s12),
+          const SizedBox(height: AppSpace.s4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => SavedReportReviewScreen.push(
+                        context,
+                        draft: bump,
+                        contributions: _repo,
+                        emailAuth: widget.emailAuth,
+                        initialHazardType: selected,
+                        isOnlineOverride: widget.isOnlineOverride,
+                      ),
+              icon: const AppIcon(AppIcons.locate, size: 16, color: AppColors.brandPrimary),
+              label: Text(
+                'Kiểm tra vị trí đã lưu',
+                style: AppText.caption.copyWith(
+                  color: AppColors.brandPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpace.s8),
           Row(
             children: [
               Expanded(

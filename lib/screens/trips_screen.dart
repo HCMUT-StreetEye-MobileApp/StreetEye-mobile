@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
+import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/auth/api_session.dart';
 import '../services/contributions/contribution_repository.dart';
 import '../services/offline/streeteye_api.dart';
@@ -25,6 +26,7 @@ class TripsScreen extends StatefulWidget {
     this.onStartTrip,
     this.api,
     this.sessions,
+    this.emailAuth,
     this.photoService,
     this.now,
   });
@@ -34,6 +36,7 @@ class TripsScreen extends StatefulWidget {
   final VoidCallback? onStartTrip;
   final StreetEyeApi? api;
   final SessionProvider? sessions;
+  final EmailOtpAuthClient? emailAuth;
   final PhotoUploadService? photoService;
   final DateTime Function()? now;
 
@@ -76,6 +79,7 @@ class _TripsScreenState extends State<TripsScreen> {
           tripId: trip.tripId,
           api: widget.api,
           sessions: widget.sessions,
+          emailAuth: widget.emailAuth,
           photoService: widget.photoService,
           onBack: () => Navigator.of(routeCtx).pop(),
           onDone: () => Navigator.of(routeCtx).pop(),
@@ -96,6 +100,7 @@ class _TripsScreenState extends State<TripsScreen> {
           contributions: widget.contributions,
           api: widget.api,
           sessions: widget.sessions,
+          emailAuth: widget.emailAuth,
           photoService: widget.photoService,
           onBack: () => Navigator.of(routeCtx).pop(),
           onDone: () => Navigator.of(routeCtx).pop(),
