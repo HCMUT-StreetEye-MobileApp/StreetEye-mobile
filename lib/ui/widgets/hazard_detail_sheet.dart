@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_colors.dart';
 import '../theme/app_text.dart';
+import 'app_banner.dart';
 import 'app_button.dart';
 import 'app_icon.dart';
 import 'app_status_badge.dart';
@@ -19,6 +20,8 @@ class HazardDetailSheet extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.status,
+    this.statusLabel,
+    this.showStats = true,
     required this.confidenceLabel,
     required this.confidence,
     required this.confirmations,
@@ -30,6 +33,8 @@ class HazardDetailSheet extends StatelessWidget {
     this.verified = true,
     this.showMarker = false,
     this.photos = const [],
+    this.voteSummary,
+    this.voteError,
     this.onStillThere,
     this.onGone,
     this.voting = false,
@@ -44,6 +49,12 @@ class HazardDetailSheet extends StatelessWidget {
   /// For example "Lý Thường Kiệt, Q.10 · cách 120 m".
   final String subtitle;
   final HazardStatus status;
+
+  /// Optional override for the status badge label (e.g. "Đang tranh chấp").
+  final String? statusLabel;
+
+  /// Whether to show the 3-tile stats row. False for compact type variants.
+  final bool showStats;
   final bool verified;
   final bool showMarker;
 
@@ -66,6 +77,13 @@ class HazardDetailSheet extends StatelessWidget {
 
   /// For example "Bạn vừa đi qua? Điểm này còn không?"
   final String question;
+
+  /// When set, replaces [question] and the vote buttons with this summary line
+  /// (for example after the rider already voted or queued a vote offline).
+  final String? voteSummary;
+
+  /// Optional inline error shown above the vote buttons so the rider can retry.
+  final String? voteError;
 
   /// For example "Tự hết hạn sau 7 ngày nếu không ai xác nhận lại."
   final String footnote;
@@ -101,19 +119,21 @@ class HazardDetailSheet extends StatelessWidget {
           const SizedBox(height: 16),
           _header(),
           const SizedBox(height: 16),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: _confidenceTile()),
-                const SizedBox(width: 8),
-                Expanded(child: _statTile('Xác nhận', confirmations, confirmationsWindow)),
-                const SizedBox(width: 8),
-                Expanded(child: _statTile('Cập nhật', updated, updatedSuffix)),
-              ],
+          if (showStats) ...[
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _confidenceTile()),
+                  const SizedBox(width: 8),
+                  Expanded(child: _statTile('Xác nhận', confirmations, confirmationsWindow)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _statTile('Cập nhật', updated, updatedSuffix)),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
+            const SizedBox(height: 16),
+          ],
           Text(
             photos.isEmpty ? 'Chưa có ảnh đã duyệt' : 'Ảnh chứng cứ đã duyệt (${photos.length})',
             style: AppText.label.copyWith(color: AppColors.textPrimary),
@@ -128,35 +148,55 @@ class HazardDetailSheet extends StatelessWidget {
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (_, i) => ClipRRect(
                   borderRadius: BorderRadius.circular(10),
-                  child: Image(image: photos[i], width: 112, height: 80, fit: BoxFit.cover),
+                  child: Image(
+                    image: photos[i],
+                    width: 112,
+                    height: 80,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 112,
+                      height: 80,
+                      color: AppColors.bgCanvas,
+                      alignment: Alignment.center,
+                      child: const AppIcon(AppIcons.image, size: 22, color: AppColors.textMuted),
+                    ),
+                  ),
                 ),
               ),
             ),
           ],
           const SizedBox(height: 16),
-          Text(question, style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary)),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: AppButton(
-                  label: 'Vẫn còn',
-                  icon: AppIcons.alert,
-                  variant: AppButtonVariant.danger,
-                  onPressed: voting ? null : onStillThere,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: AppButton(
-                  label: 'Đã hết',
-                  icon: AppIcons.check,
-                  variant: AppButtonVariant.success,
-                  onPressed: voting ? null : onGone,
-                ),
-              ),
+          if (voteSummary != null)
+            Text(voteSummary!, style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary))
+          else ...[
+            Text(question, style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary)),
+            if (voteError != null) ...[
+              const SizedBox(height: 12),
+              AppBanner(type: AppBannerType.error, message: voteError!),
             ],
-          ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: AppButton(
+                    label: 'Vẫn còn',
+                    icon: AppIcons.alert,
+                    variant: AppButtonVariant.danger,
+                    onPressed: voting ? null : onStillThere,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: AppButton(
+                    label: 'Đã hết',
+                    icon: AppIcons.check,
+                    variant: AppButtonVariant.success,
+                    onPressed: voting ? null : onGone,
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           Text(footnote, style: AppText.caption.copyWith(color: AppColors.textMuted)),
           if (onBackToMap != null) ...[
@@ -193,7 +233,7 @@ class HazardDetailSheet extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 12),
-        AppStatusBadge(status),
+        AppStatusBadge(status, label: statusLabel),
       ],
     );
   }

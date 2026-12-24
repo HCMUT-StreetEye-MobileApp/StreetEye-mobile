@@ -1,0 +1,45 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="390" height="844" viewBox="0 0 390 844" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="map-art" clip-path="url(#clip0_0_186)">
+<path id="Vector" d="M390 0H0V844H390V0Z" fill="#EEF0F3"/>
+<path id="Vector_2" d="M94 40H26C22.6863 40 20 42.6863 20 46V124C20 127.314 22.6863 130 26 130H94C97.3137 130 100 127.314 100 124V46C100 42.6863 97.3137 40 94 40Z" fill="#E4E7EB"/>
+<path id="Vector_3" d="M274 30H176C172.686 30 170 32.6863 170 36V104C170 107.314 172.686 110 176 110H274C277.314 110 280 107.314 280 104V36C280 32.6863 277.314 30 274 30Z" fill="#E4E7EB"/>
+<path id="Vector_4" d="M369 160H321C317.686 160 315 162.686 315 166V244C315 247.314 317.686 250 321 250H369C372.314 250 375 247.314 375 244V166C375 162.686 372.314 160 369 160Z" fill="#E4E7EB"/>
+<path id="Vector_5" d="M94 330H26C22.6863 330 20 332.686 20 336V404C20 407.314 22.6863 410 26 410H94C97.3137 410 100 407.314 100 404V336C100 332.686 97.3137 330 94 330Z" fill="#E4E7EB"/>
+<path id="Vector_6" d="M289 650H231C227.686 650 225 652.686 225 656V714C225 717.314 227.686 720 231 720H289C292.314 720 295 717.314 295 714V656C295 652.686 292.314 650 289 650Z" fill="#E4E7EB"/>
+<path id="Vector_7" d="M84 780H26C22.6863 780 20 782.686 20 786V834C20 837.314 22.6863 840 26 840H84C87.3137 840 90 837.314 90 834V786C90 782.686 87.3137 780 84 780Z" fill="#E4E7EB"/>
+<path id="Vector_8" d="M-20 535C90 495 210 575 410 505" stroke-width="34" stroke="#C9E4F6"/>
+<path id="Vector_9" d="M240 315H175C169.477 315 165 319.477 165 325V415C165 420.523 169.477 425 175 425H240C245.523 425 250 420.523 250 415V325C250 319.477 245.523 315 240 315Z" fill="#D7EFD9"/>
+<path id="Vector_10" d="M365 660H315C309.477 660 305 664.477 305 670V760C305 765.523 309.477 770 315 770H365C370.523 770 375 765.523 375 760V670C375 664.477 370.523 660 365 660Z" fill="#D7EFD9"/>
+<g id="Group">
+<path id="Vector_11" d="M-10 150L400 130" stroke-width="10" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_12" d="M-10 450L400 440" stroke-width="10" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_13" d="M45 -10L60 860" stroke-width="10" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_14" d="M212 -10L205 860" stroke-width="10" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_15" d="M362 -10L372 860" stroke-width="10" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_16" d="M-10 725L210 742" stroke-width="10" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_17" d="M-10 300L400 272" stroke-width="18" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_18" d="M-10 612C120 600 260 642 400 622" stroke-width="18" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_19" d="M118 -10L150 860" stroke-width="18" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_20" d="M302 -10L272 860" stroke-width="18" stroke-linecap="round" stroke="#D9DCE1"/>
+<path id="Vector_21" d="M-10 790L400 410" stroke-width="18" stroke-linecap="round" stroke="#D9DCE1"/>
+</g>
+<g id="Group_2">
+<path id="Vector_22" d="M-10 150L400 130" stroke-width="7" stroke-linecap="round" stroke="white"/>
+<path id="Vector_23" d="M-10 450L400 440" stroke-width="7" stroke-linecap="round" stroke="white"/>
+<path id="Vector_24" d="M45 -10L60 860" stroke-width="7" stroke-linecap="round" stroke="white"/>
+<path id="Vector_25" d="M212 -10L205 860" stroke-width="7" stroke-linecap="round" stroke="white"/>
+<path id="Vector_26" d="M362 -10L372 860" stroke-width="7" stroke-linecap="round" stroke="white"/>
+<path id="Vector_27" d="M-10 725L210 742" stroke-width="7" stroke-linecap="round" stroke="white"/>
+<path id="Vector_28" d="M-10 300L400 272" stroke-width="14" stroke-linecap="round" stroke="white"/>
+<path id="Vector_29" d="M-10 612C120 600 260 642 400 622" stroke-width="14" stroke-linecap="round" stroke="white"/>
+<path id="Vector_30" d="M118 -10L150 860" stroke-width="14" stroke-linecap="round" stroke="white"/>
+<path id="Vector_31" d="M302 -10L272 860" stroke-width="14" stroke-linecap="round" stroke="white"/>
+<path id="Vector_32" d="M-10 790L400 410" stroke-width="14" stroke-linecap="round" stroke="white"/>
+</g>
+</g>
+<defs>
+<clipPath id="clip0_0_186">
+<rect width="390" height="844" fill="white"/>
+</clipPath>
+</defs>
+</svg>

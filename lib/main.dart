@@ -6,6 +6,7 @@ import 'components/report/report_hooks.dart';
 import 'config/streeteye_env.dart';
 import 'screens/app_shell_screen.dart';
 import 'screens/location_access_screen.dart';
+import 'screens/welcome_screen.dart';
 import 'services/adapters/p2_hooks.dart';
 import 'services/adapters/route_planner_service.dart';
 import 'services/adapters/streeteye_catalog_adapter.dart';
@@ -17,6 +18,7 @@ import 'services/contributions/contribution_store.dart';
 import 'services/offline/offline_route_repository.dart';
 import 'services/offline/route_cache_store.dart';
 import 'services/offline/streeteye_api.dart';
+import 'services/preferences/app_preferences.dart';
 import 'services/radar/audio_radar_service.dart';
 import 'services/radar/geofence_engine.dart';
 import 'services/radar/location_service.dart';
@@ -36,14 +38,18 @@ class StreetEyeApp extends StatefulWidget {
     super.key,
     this.env,
     this.reportHooks,
+    this.preferences,
   });
 
   final StreetEyeEnv? env;
 
-  /// Quick report, post-pass verification and post-ride review. Null uses
-  /// [buildReportHooks]; pass `const P2IntegrationHooks()` to fall back to the
-  /// starter widgets.
+  /// Quick report, post-pass verification, hazard detail, and post-ride review.
+  /// Null uses [buildReportHooks]; pass `const P2IntegrationHooks()` to fall
+  /// back to the starter widgets.
   final P2IntegrationHooks? reportHooks;
+
+  /// Optional preloaded preferences for testing or custom startup.
+  final AppPreferences? preferences;
 
   @override
   State<StreetEyeApp> createState() => _StreetEyeAppState();
@@ -144,12 +150,15 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       title: 'StreetEye',
       debugShowCheckedModeBanner: false,
       theme: StreetEyeTheme.light(),
-      home: LocationGate(
-        permissions: _permissionController,
-        onGranted: () => unawaited(_navigationController.locateCurrentPosition()),
-        child: StreetEyeAppShell(
-          controller: _navigationController,
-          p2Hooks: _reportHooks,
+      home: WelcomeGate(
+        preferences: widget.preferences,
+        child: LocationGate(
+          permissions: _permissionController,
+          onGranted: () => unawaited(_navigationController.locateCurrentPosition()),
+          child: StreetEyeAppShell(
+            controller: _navigationController,
+            p2Hooks: _reportHooks,
+          ),
         ),
       ),
     );
