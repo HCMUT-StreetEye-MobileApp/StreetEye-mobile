@@ -288,8 +288,21 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
   }
 
   /// Weak GPS: the report is saved locally for post-ride review instead of sent.
+  /// When combined with offline and/or an expired session, all active issues are
+  /// summarized in one calm status card.
   Widget _buildWeakGpsOverlay() {
     final accM = _c.capturedAccuracyM?.round() ?? 0;
+    final offline = _c.isOffline;
+    final expired = _c.isSessionExpired;
+    final hasCombinedIssues = offline || expired;
+
+    final statusDetail = switch ((offline, expired)) {
+      (true, true) => 'Mất mạng · Phiên đã hết hạn.',
+      (true, false) => 'Mất mạng · Chưa thể gửi ngay.',
+      (false, true) => 'Phiên đã hết hạn.',
+      (false, false) => '',
+    };
+
     return Material(
       color: AppColors.bgScrim.withValues(alpha: 0.78),
       child: SafeArea(
@@ -305,24 +318,33 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               Text(
-                'Lưu báo cáo để xem lại?',
+                hasCombinedIssues ? 'Lưu tạm báo cáo?' : 'Lưu báo cáo để xem lại?',
                 style: AppText.display.copyWith(color: AppColors.textOnColor),
               ),
               const SizedBox(height: 18),
-              AppBanner(
-                type: AppBannerType.warning,
-                message: 'GPS yếu · Vị trí có thể lệch $accM m.',
-              ),
+              if (hasCombinedIssues)
+                TripStatus(
+                  type: TripStatusType.warning,
+                  title: 'GPS yếu · Có thể lệch $accM m',
+                  detail: statusDetail,
+                )
+              else
+                AppBanner(
+                  type: AppBannerType.warning,
+                  message: 'GPS yếu · Vị trí có thể lệch $accM m.',
+                ),
               const SizedBox(height: 18),
               Text(
-                'Báo cáo chỉ được gửi khi bạn xác nhận sau chuyến đi.',
+                expired
+                    ? 'Cuối chuyến, đăng nhập lại và kiểm tra vị trí trước khi gửi.'
+                    : 'Báo cáo chỉ được gửi khi bạn xác nhận sau chuyến đi.',
                 style: AppText.body.copyWith(color: AppColors.textOnColor),
               ),
               const SizedBox(height: 18),
               SizedBox(
                 width: double.infinity,
                 child: AppButton(
-                  label: 'Lưu tạm trên máy',
+                  label: hasCombinedIssues ? 'Lưu trên máy' : 'Lưu tạm trên máy',
                   icon: AppIcons.clock,
                   onPressed: _c.saveDraft,
                 ),
