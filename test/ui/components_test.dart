@@ -91,6 +91,12 @@ void main() {
     await tester.tap(find.text('go'));
     await tester.pump();
     expect(find.text('Đã gửi'), findsOneWidget);
+    // Overlay entries sit outside the Scaffold; without a Material the text
+    // falls back to the yellow-underlined debug style.
+    expect(
+      DefaultTextStyle.of(tester.element(find.text('Đã gửi'))).style.decoration,
+      isNot(TextDecoration.underline),
+    );
     await tester.pump(const Duration(seconds: 3));
     expect(find.text('Đã gửi'), findsNothing);
   });

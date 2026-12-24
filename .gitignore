@@ -60,3 +60,6 @@ app.*.map.json
 *.keystore
 android/key.properties
 android/local.properties
+
+# Local keys for --dart-define-from-file (Supabase, VietMap). Never commit.
+dart_defines.local.json

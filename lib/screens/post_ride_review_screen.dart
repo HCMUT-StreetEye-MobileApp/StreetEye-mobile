@@ -145,6 +145,14 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
         onAction: _repo.isSending ? null : _repo.flush,
       );
     }
+    if (isServerBusy(_repo)) {
+      return AppBanner(
+        type: AppBannerType.warning,
+        message: '$queued báo cáo đã lưu trên máy · máy chủ đang bận, sẽ tự gửi lại sau.',
+        action: _repo.isSending ? 'Đang gửi...' : 'Thử gửi',
+        onAction: _repo.isSending ? null : _repo.flush,
+      );
+    }
     return AppBanner(
       type: AppBannerType.offline,
       message: '$queued báo cáo đã lưu trên máy · sẽ tự gửi khi có mạng.',
@@ -161,6 +169,11 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
           TripStatusType.warning,
           'Chờ đăng nhập',
           '$time · lưu trên máy, gửi sau khi đăng nhập lại',
+        ),
+      OutboxStatus.queued when isServerBusy(_repo) => (
+          TripStatusType.info,
+          _repo.isSending ? 'Đang gửi' : 'Chờ máy chủ',
+          '$time · lưu trên máy, tự gửi lại khi máy chủ hoạt động',
         ),
       OutboxStatus.queued => (
           TripStatusType.info,
@@ -197,8 +210,9 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
     if (item == null) return 'Đang đưa vào hàng đợi...';
     switch (item.status) {
       case OutboxStatus.queued:
-        return _repo.waitingForLogin
-            ? 'Đã xếp hàng — chờ phiên đăng nhập để gửi.'
+        if (_repo.waitingForLogin) return 'Đã xếp hàng — chờ phiên đăng nhập để gửi.';
+        return isServerBusy(_repo)
+            ? 'Đã xếp hàng — máy chủ đang bận, sẽ tự gửi lại sau.'
             : 'Đã xếp hàng offline — sẽ tự gửi lại khi có mạng.';
       case OutboxStatus.sent:
         final receipt = ReportReceipt.tryParse(item.result, expectedClientEventId: bumpId);

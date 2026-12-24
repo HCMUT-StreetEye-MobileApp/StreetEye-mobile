@@ -29,6 +29,9 @@ class PostPassVerificationCard extends StatefulWidget {
   final VoidCallback onDismiss;
   final Duration autoCloseDuration;
 
+  /// Narrower button rows drop the icons so "Vẫn còn" / "Đã hết" are not cut.
+  static const double minWidthForButtonIcons = 300;
+
   @override
   State<PostPassVerificationCard> createState() => _PostPassVerificationCardState();
 }
@@ -128,32 +131,41 @@ class _PostPassVerificationCardState extends State<PostPassVerificationCard> {
             ],
           ),
           const SizedBox(height: AppSpace.s12),
-          Row(
-            children: [
-              Expanded(
-                child: AppButton(
-                  label: 'Vẫn còn',
-                  icon: AppIcons.alert,
-                  variant: AppButtonVariant.danger,
-                  onPressed: () {
-                    _cancelTimers();
-                    widget.onVote(VerificationResult.stillPresent);
-                  },
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: AppButton(
-                  label: 'Đã hết',
-                  icon: AppIcons.check,
-                  variant: AppButtonVariant.success,
-                  onPressed: () {
-                    _cancelTimers();
-                    widget.onVote(VerificationResult.cleared);
-                  },
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              // Navigation leaves room for the "Báo" button beside this card,
+              // so the buttons can be too narrow for icon and label together.
+              // The label matters more; the colour still tells them apart.
+              final showIcons =
+                  constraints.maxWidth >= PostPassVerificationCard.minWidthForButtonIcons;
+              return Row(
+                children: [
+                  Expanded(
+                    child: AppButton(
+                      label: 'Vẫn còn',
+                      icon: showIcons ? AppIcons.alert : null,
+                      variant: AppButtonVariant.danger,
+                      onPressed: () {
+                        _cancelTimers();
+                        widget.onVote(VerificationResult.stillPresent);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: AppButton(
+                      label: 'Đã hết',
+                      icon: showIcons ? AppIcons.check : null,
+                      variant: AppButtonVariant.success,
+                      onPressed: () {
+                        _cancelTimers();
+                        widget.onVote(VerificationResult.cleared);
+                      },
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: AppSpace.s12),
           ClipRRect(
