@@ -60,6 +60,7 @@ P2IntegrationHooks buildReportHooks(
       contributions: contributions,
       api: api,
       sessions: sessions,
+      emailAuth: emailAuth,
       photoService: photoService,
     ),
     onHazardTap: (context, hazard) => HazardDetailPanel.show(
@@ -78,6 +79,7 @@ P2IntegrationHooks buildReportHooks(
               onStartTrip: onStartTrip,
               api: api,
               sessions: sessions,
+              emailAuth: emailAuth,
               photoService: photoService,
             ),
     contributionsTabBuilder: tripHistory == null
@@ -175,6 +177,8 @@ Future<void> _openQuickReport(
       repository: c.contributions,
       fix: fix,
       dataMode: dataMode,
+      isOffline: c.isEffectivelyOffline,
+      isSessionExpired: c.contributions.waitingForLogin,
     ),
     onSavedDraft: () {
       if (!context.mounted) return;

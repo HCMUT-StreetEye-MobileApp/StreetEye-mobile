@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../../services/adapters/p2_hooks.dart';
 import '../../services/contributions/contribution.dart';
+import '../../services/offline/route_sync_service.dart';
 import '../../state/navigation_controller.dart';
 import '../../theme/streeteye_tokens.dart';
 import '../components/map/streeteye_map_view.dart';
@@ -115,9 +116,12 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([c, c.offlineRoutes]),
+      listenable: Listenable.merge([c, c.offlineRoutes, c.contributions]),
       builder: (context, _) {
         final route = c.selectedRoute;
+        final routeStatus = c.effectiveRouteDataStatus;
+        final isExpired = routeStatus == RouteDataStatus.expired;
+        final hasSavedDraft = c.contributions.pendingBumps.any((b) => b.isManualDraft);
         final etaMinutes =
             (c.remainingDurationSeconds / 60).ceil().clamp(1, 999);
         final mediaBottom = MediaQuery.paddingOf(context).bottom;
@@ -163,6 +167,8 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                     fallbackManeuver: c.nextManeuver,
                     fallbackDistanceMeters: c.distanceToNextManeuverMeters,
                     destinationName: c.selectedDestination?.name,
+                    isGpsWeak: c.isGpsWeak,
+                    isDataExpiredOffline: isExpired,
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
@@ -222,9 +228,10 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                           const SizedBox(height: StreetEyeSpacing.sm),
                         ],
                         RouteStatusBanner(
-                          routeDataStatus: c.effectiveRouteDataStatus,
+                          routeDataStatus: routeStatus,
                           isGpsWeak: c.isGpsWeak,
                           isRefreshing: c.offlineRoutes.isRefreshing,
+                          hasSavedDraft: hasSavedDraft,
                           remainingCacheMinutes:
                               c.offlineRoutes.remaining?.inMinutes,
                           onRetryRefresh: c.offlineRoutes.route != null
@@ -368,12 +375,18 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                '$etaMinutes phút',
+                                c.isGpsWeak
+                                    ? 'Đang tìm vị trí'
+                                    : (isExpired ? 'Chờ dữ liệu mới' : '$etaMinutes phút'),
                                 style: StreetEyeTypography.etaHeadline,
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${RoutePreviewScreen.formatDistanceKm(c.remainingDistanceMeters)} · đến ${RoutePreviewScreen.formatArrivalClock(c.remainingDurationSeconds)}',
+                                c.isGpsWeak
+                                    ? 'Chưa rõ giờ đến'
+                                    : (isExpired
+                                        ? 'Chưa thể nhắc rẽ'
+                                        : '${RoutePreviewScreen.formatDistanceKm(c.remainingDistanceMeters)} · đến ${RoutePreviewScreen.formatArrivalClock(c.remainingDurationSeconds)}'),
                                 style: StreetEyeTypography.bodyMedium,
                               ),
                             ],

@@ -62,9 +62,12 @@ class QuickReportController extends ChangeNotifier {
     required QuickReportFix? fix,
     required this._dataMode,
     this._countdown = const Duration(seconds: 4),
+    this.isOffline = false,
+    bool? isSessionExpired,
     String? eventId,
     DateTime Function()? now,
-  })  : _now = now ?? DateTime.now,
+  })  : _isSessionExpiredOverride = isSessionExpired,
+        _now = now ?? DateTime.now,
         capturedEventId = eventId ?? newEventId(),
         capturedAt = (now ?? DateTime.now)().toUtc(),
         capturedFix = fix {
@@ -79,7 +82,14 @@ class QuickReportController extends ChangeNotifier {
   final ContributionRepository _repository;
   final String _dataMode;
   final Duration _countdown;
+  final bool? _isSessionExpiredOverride;
   final DateTime Function() _now;
+
+  /// True when the rider is offline while opening the sheet.
+  final bool isOffline;
+
+  /// True when the session expired (either supplied by the host or flagged by the outbox).
+  bool get isSessionExpired => _isSessionExpiredOverride ?? _repository.waitingForLogin;
 
   final String capturedEventId;
   final DateTime capturedAt;

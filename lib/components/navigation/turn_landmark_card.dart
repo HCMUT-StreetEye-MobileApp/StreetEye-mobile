@@ -20,12 +20,20 @@ class TurnLandmarkBanner extends StatelessWidget {
     this.fallbackDistanceMeters,
     this.destinationName,
     this.imageBuilder,
+    this.isGpsWeak = false,
+    this.isDataExpiredOffline = false,
   });
 
   final LandmarkCardController controller;
   final RouteManeuver? fallbackManeuver;
   final double? fallbackDistanceMeters;
   final String? destinationName;
+
+  /// When true, replaces turn guidance with a clear GPS-weak pause header.
+  final bool isGpsWeak;
+
+  /// When true (and GPS is healthy), indicates GPS recovered while route data is expired.
+  final bool isDataExpiredOffline;
 
   /// Optional override for deterministic widget testing without live HTTP image calls.
   final Widget Function(
@@ -63,30 +71,45 @@ class TurnLandmarkBanner extends StatelessWidget {
       builder: (context, _) {
         final state = controller.state;
         final activeCue = state.activeCue;
-        final isLandmarkVisible = state.isVisible && activeCue != null;
+        final showCombinedGpsWeak = isGpsWeak;
+        final showRecoveredExpired = !isGpsWeak && isDataExpiredOffline;
+        final isLandmarkVisible =
+            !showCombinedGpsWeak && !showRecoveredExpired && state.isVisible && activeCue != null;
 
         final direction = isLandmarkVisible
             ? activeCue.direction
             : (fallbackManeuver?.direction ?? TurnDirection.straight);
 
-        final headlineDistance = isLandmarkVisible
-            ? formatDistance(state.distanceMeters)
-            : (fallbackDistanceMeters != null
-                ? formatDistance(fallbackDistanceMeters)
-                : (fallbackManeuver != null
-                    ? formatDistance(fallbackManeuver!.distanceFromStartMeters > 0
-                        ? fallbackManeuver!.distanceFromStartMeters
-                        : null)
-                    : 'Đang dẫn đường'));
+        final headerIcon = showCombinedGpsWeak
+            ? Icons.gps_off_rounded
+            : (showRecoveredExpired ? Icons.gps_fixed_rounded : iconForDirection(direction));
 
-        final primaryInstruction = isLandmarkVisible
-            ? (activeCue.roadName != null
-                ? '${direction.labelVi} vào ${activeCue.roadName}'
-                : activeCue.instructionVi)
-            : (fallbackManeuver?.instructionVi ??
-                (destinationName != null
-                    ? 'Tiếp tục hướng tới $destinationName'
-                    : 'Đi thẳng theo tuyến đã chọn'));
+        final headlineDistance = showCombinedGpsWeak
+            ? 'GPS yếu'
+            : (showRecoveredExpired
+                ? 'Đã có GPS'
+                : (isLandmarkVisible
+                    ? formatDistance(state.distanceMeters)
+                    : (fallbackDistanceMeters != null
+                        ? formatDistance(fallbackDistanceMeters)
+                        : (fallbackManeuver != null
+                            ? formatDistance(fallbackManeuver!.distanceFromStartMeters > 0
+                                ? fallbackManeuver!.distanceFromStartMeters
+                                : null)
+                            : 'Đang dẫn đường'))));
+
+        final primaryInstruction = showCombinedGpsWeak
+            ? 'Dừng nhắc rẽ và cảnh báo'
+            : (showRecoveredExpired
+                ? 'Mất mạng · Dữ liệu hết hạn'
+                : (isLandmarkVisible
+                    ? (activeCue.roadName != null
+                        ? '${direction.labelVi} vào ${activeCue.roadName}'
+                        : activeCue.instructionVi)
+                    : (fallbackManeuver?.instructionVi ??
+                        (destinationName != null
+                            ? 'Tiếp tục hướng tới $destinationName'
+                            : 'Đi thẳng theo tuyến đã chọn'))));
 
         return Container(
           width: double.infinity,
@@ -111,7 +134,7 @@ class TurnLandmarkBanner extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Icon(
-                        iconForDirection(direction),
+                        headerIcon,
                         color: StreetEyeColors.inkOnDark,
                         size: 38,
                       ),
