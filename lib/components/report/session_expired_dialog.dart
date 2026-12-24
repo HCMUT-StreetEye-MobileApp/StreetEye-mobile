@@ -17,11 +17,13 @@ class SessionExpiredDialog extends StatelessWidget {
     required this.queuedCount,
     required this.onRelogin,
     required this.onLater,
+    this.accountEmail,
   });
 
   final int queuedCount;
   final VoidCallback onRelogin;
   final VoidCallback onLater;
+  final String? accountEmail;
 
   @override
   Widget build(BuildContext context) {
@@ -65,7 +67,9 @@ class SessionExpiredDialog extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  '$count báo cáo của bạn vẫn được lưu trên máy và sẽ tự gửi sau khi bạn đăng nhập lại.',
+                  accountEmail != null && accountEmail!.isNotEmpty
+                      ? '$count báo cáo của bạn vẫn được lưu trên máy và sẽ tự gửi sau khi bạn đăng nhập lại $accountEmail.'
+                      : '$count báo cáo của bạn vẫn được lưu trên máy và sẽ tự gửi sau khi bạn đăng nhập lại.',
                   style: AppText.bodySmall.copyWith(color: AppColors.textSecondary),
                   textAlign: TextAlign.center,
                 ),

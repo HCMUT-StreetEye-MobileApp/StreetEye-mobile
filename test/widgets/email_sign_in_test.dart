@@ -1,0 +1,365 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:streeteye_test/components/report/email_sign_in_controller.dart';
+import 'package:streeteye_test/components/report/report_hooks.dart';
+import 'package:streeteye_test/config/streeteye_env.dart';
+import 'package:streeteye_test/screens/email_sign_in_screen.dart';
+import 'package:streeteye_test/services/adapters/route_planner_service.dart';
+import 'package:streeteye_test/services/adapters/streeteye_catalog_adapter.dart';
+import 'package:streeteye_test/services/adapters/supabase_anon_session_provider.dart';
+import 'package:streeteye_test/services/auth/api_session.dart';
+import 'package:streeteye_test/services/contributions/contribution.dart';
+import 'package:streeteye_test/services/contributions/contribution_repository.dart';
+import 'package:streeteye_test/services/contributions/contribution_store.dart';
+import 'package:streeteye_test/services/offline/offline_route_repository.dart';
+import 'package:streeteye_test/services/offline/route_cache_store.dart';
+import 'package:streeteye_test/services/offline/streeteye_api.dart';
+import 'package:streeteye_test/services/radar/audio_radar_service.dart';
+import 'package:streeteye_test/services/radar/geofence_engine.dart';
+import 'package:streeteye_test/services/radar/location_service.dart';
+import 'package:streeteye_test/services/sensors/bump_recorder.dart';
+import 'package:streeteye_test/state/landmark_card_controller.dart';
+import 'package:streeteye_test/state/location_permission_controller.dart';
+import 'package:streeteye_test/state/navigation_controller.dart';
+import 'package:streeteye_test/ui/theme/app_theme.dart';
+import 'package:streeteye_test/ui/widgets/app_button.dart';
+
+import '../helpers/temp_database.dart';
+
+class _FakeEmailAuth implements EmailOtpAuthClient {
+  @override
+  String? currentUserId = 'anon-1';
+  @override
+  String? currentEmail;
+  @override
+  bool isAnonymous = true;
+
+  Future<OtpSendResult> Function(String email, OtpFlowMode? preferredMode)? onSend;
+  Future<OtpVerifyResult> Function(String email, String code, OtpFlowMode mode)? onVerify;
+
+  @override
+  Future<OtpSendResult> sendEmailCode(String email, {OtpFlowMode? preferredMode}) async {
+    return await (onSend?.call(email, preferredMode) ??
+        Future.value(OtpSent(email: email.trim().toLowerCase(), mode: OtpFlowMode.linkAnonymous)));
+  }
+
+  @override
+  Future<OtpVerifyResult> verifyEmailCode({
+    required String email,
+    required String code,
+    required OtpFlowMode mode,
+  }) async {
+    return await (onVerify?.call(email, code, mode) ??
+        Future.value(OtpVerified(
+          session: ApiSession(userId: currentUserId ?? 'anon-1', accessToken: 'fresh'),
+          email: email,
+          isAnonymous: false,
+          accountSwitched: false,
+        )));
+  }
+}
+
+class _SwitchableSession implements SessionProvider, EmailOtpAuthClient {
+  ApiSession? session = const ApiSession(userId: 'user-a', accessToken: 'expired-tok');
+  @override
+  String? currentEmail = 'rider@example.com';
+  @override
+  bool isAnonymous = false;
+  @override
+  String? get currentUserId => session?.userId;
+
+  @override
+  Future<ApiSession?> current({bool refresh = false}) async {
+    if (refresh) return null;
+    return session;
+  }
+
+  @override
+  Future<OtpSendResult> sendEmailCode(String email, {OtpFlowMode? preferredMode}) async =>
+      OtpSent(email: email.trim().toLowerCase(), mode: preferredMode ?? OtpFlowMode.existingAccount);
+
+  @override
+  Future<OtpVerifyResult> verifyEmailCode({
+    required String email,
+    required String code,
+    required OtpFlowMode mode,
+  }) async {
+    session = const ApiSession(userId: 'user-a', accessToken: 'fresh-tok');
+    return OtpVerified(
+      session: session!,
+      email: email,
+      isAnonymous: false,
+      accountSwitched: false,
+    );
+  }
+}
+
+void _viewport(WidgetTester tester, [Size size = const Size(390, 844)]) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+Future<void> _waitUntil(WidgetTester tester, bool Function() done) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  while (!done() && DateTime.now().isBefore(deadline)) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+  expect(done(), isTrue, reason: 'condition not reached in time');
+}
+
+void main() {
+  testWidgets('email entry shows queued note, loading state, network error, and retry',
+      (tester) async {
+    _viewport(tester, const Size(360, 800));
+    final completer = Completer<OtpSendResult>();
+    var calls = 0;
+    final auth = _FakeEmailAuth()
+      ..onSend = (email, _) async {
+        calls++;
+        if (calls == 1) return completer.future;
+        return OtpSent(email: email, mode: OtpFlowMode.linkAnonymous);
+      };
+    final controller = EmailSignInController(auth: auth);
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: EmailSignInView(controller: controller, queuedCount: 1),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Đăng nhập để gửi báo cáo'), findsOneWidget);
+    expect(find.text('Tiếp tục với Google'), findsNothing);
+    expect(
+      find.text('Lần báo bạn vừa bấm đã được giữ lại, sẽ gửi ngay sau khi đăng nhập.'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(find.byType(TextField), 'rider@example.com');
+    await tester.tap(find.text('Gửi mã'));
+    await tester.pump();
+
+    expect(find.text('Đang gửi mã tới email này…'), findsOneWidget);
+    expect(find.text('Đang gửi mã…'), findsOneWidget);
+
+    completer.complete(const OtpSendError(OtpSendErrorKind.network));
+    await tester.pump();
+
+    expect(find.text('Không gửi được mã · kiểm tra kết nối rồi thử lại'), findsOneWidget);
+    expect(find.text('Thử lại'), findsOneWidget);
+
+    await tester.tap(find.text('Thử lại'));
+    await tester.pump();
+
+    expect(find.text('Nhập mã xác nhận'), findsOneWidget);
+    expect(find.text('Đã gửi mã 6 số tới rider@example.com'), findsOneWidget);
+  });
+
+  testWidgets('wrong code disables confirm until edited, and resend failure enables retry',
+      (tester) async {
+    _viewport(tester);
+    var failResend = true;
+    final auth = _FakeEmailAuth()
+      ..onSend = (email, mode) async {
+        if (controllerRef.step == EmailSignInStep.codeEntry && failResend) {
+          return const OtpSendError(OtpSendErrorKind.network);
+        }
+        return OtpSent(email: email, mode: mode ?? OtpFlowMode.linkAnonymous);
+      }
+      ..onVerify = (_, _, _) async => const OtpVerifyError(OtpVerifyErrorKind.invalidCode);
+
+    final controller = EmailSignInController(
+      auth: auth,
+      initialEmail: 'rider@example.com',
+      resendCooldown: const Duration(seconds: 2),
+    );
+    controllerRef = controller;
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: EmailSignInView(controller: controller),
+      ),
+    );
+
+    await tester.tap(find.text('Gửi mã'));
+    await tester.pump();
+
+    expect(find.text('Gửi lại mã sau 0:02'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '481207');
+    await tester.pump();
+
+    await tester.tap(find.text('Xác nhận'));
+    await tester.pump();
+
+    expect(find.text('Mã chưa đúng. Kiểm tra lại email, bạn còn 2 lần thử.'), findsOneWidget);
+    final confirmAfterErr = tester.widget<AppButton>(
+      find.ancestor(of: find.text('Xác nhận'), matching: find.byType(AppButton)),
+    );
+    expect(confirmAfterErr.onPressed, isNull);
+
+    await tester.enterText(find.byType(TextField), '481208');
+    await tester.pump();
+    final confirmAfterEdit = tester.widget<AppButton>(
+      find.ancestor(of: find.text('Xác nhận'), matching: find.byType(AppButton)),
+    );
+    expect(confirmAfterEdit.onPressed, isNotNull);
+
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.text('Gửi lại mã'));
+    await tester.pump();
+
+    expect(find.text('Không gửi lại được mã. Kiểm tra kết nối rồi thử lại.'), findsOneWidget);
+    expect(find.text('Thử gửi lại mã'), findsOneWidget);
+
+    failResend = false;
+    await tester.tap(find.text('Thử gửi lại mã'));
+    await tester.pump();
+    expect(find.text('Gửi lại mã sau 0:02'), findsOneWidget);
+  });
+
+  testWidgets('existing-account fallback warns before switching accounts', (tester) async {
+    _viewport(tester);
+    final auth = _FakeEmailAuth()
+      ..onSend = (email, _) async =>
+          OtpSent(email: email, mode: OtpFlowMode.existingAccount);
+    final controller = EmailSignInController(auth: auth, initialEmail: 'taken@example.com');
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: EmailSignInView(
+          controller: controller,
+          queuedCount: 2,
+          expectedUserId: 'anon-1',
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Gửi mã'));
+    await tester.pump();
+
+    expect(
+      find.textContaining('2 báo cáo đang chờ của phiên cũ sẽ không được gửi bằng tài khoản mới'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('session expired dialog saves report, signs back into same account, and sends it',
+      (tester) async {
+    _viewport(tester);
+    final auth = _SwitchableSession();
+    final api = StreetEyeApi(
+      baseUrl: 'https://api.test',
+      client: MockClient((req) async {
+        if (req.headers['Authorization'] != 'Bearer fresh-tok') {
+          return http.Response(
+            jsonEncode({'error': {'code': 'UNAUTHORIZED', 'message': 'expired'}}),
+            401,
+          );
+        }
+        final id = (jsonDecode(req.body) as Map)['client_event_id'];
+        return http.Response(
+          jsonEncode({
+            'report_id': 'r-$id',
+            'client_event_id': id,
+            'accepted': true,
+            'eligibility': 'needs_review',
+            'reason_codes': ['NEEDS_REVIEW'],
+            'eligible_for_alert': false,
+          }),
+          201,
+        );
+      }),
+    );
+    final contributions = ContributionRepository(
+      api: api,
+      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      sessions: auth,
+    );
+    final offlineRoutes = OfflineRouteRepository(api: StreetEyeApi(), store: RouteCacheStore());
+    final bumps = BumpRecorder(onBump: contributions.recordBump, openSensor: () => const Stream.empty());
+    final permissions = LocationPermissionController();
+    final landmarkCard = LandmarkCardController();
+    const env = StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
+    final nav = NavigationController(
+      env: env,
+      routePlanner: OsrmRoutePlannerService(osrmBaseUrl: env.osrmBaseUrl, useMockOnly: true),
+      catalogAdapter: MockStreetEyeCatalogAdapter(simulatedDelay: Duration.zero),
+      offlineRoutes: offlineRoutes,
+      geofenceEngine: GeofenceEngine(),
+      locationService: LocationService(),
+      audioService: AudioRadarService(),
+      bumpRecorder: bumps,
+      contributions: contributions,
+      permissionController: permissions,
+      landmarkCardController: landmarkCard,
+    );
+    addTearDown(() {
+      nav.dispose();
+      landmarkCard.dispose();
+      permissions.dispose();
+      bumps.dispose();
+      offlineRoutes.dispose();
+      contributions.dispose();
+    });
+
+    final hooks = buildReportHooks(nav, emailAuth: auth);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => hooks.onQuickFlagPressed?.call(context, null, 'demo'),
+                child: const Text('Báo'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Báo'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Ổ gà'));
+    await _waitUntil(tester, () => find.text('Phiên đăng nhập đã hết hạn').evaluate().isNotEmpty);
+
+    expect(contributions.items.single.status, OutboxStatus.queued);
+
+    await tester.tap(find.text('Đăng nhập lại'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Đăng nhập lại để gửi báo cáo'), findsOneWidget);
+    await tester.tap(find.text('Gửi mã'));
+    await tester.pump();
+
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pump();
+    await tester.tap(find.text('Xác nhận'));
+    await _waitUntil(
+      tester,
+      () => find.text('Báo cáo bạn bấm lúc nãy đã được gửi').evaluate().isNotEmpty,
+    );
+
+    expect(find.text('Đã đăng nhập'), findsOneWidget);
+    expect(contributions.items.single.status, OutboxStatus.sent);
+    await tester.pump(const Duration(seconds: 4));
+  });
+}
+
+late EmailSignInController controllerRef;

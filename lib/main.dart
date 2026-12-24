@@ -125,7 +125,8 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       landmarkCardController: _landmarkCardController,
       onWakelockToggle: (enabled) => WakelockPlus.toggle(enable: enabled),
     );
-    _reportHooks = widget.reportHooks ?? buildReportHooks(_navigationController);
+    _reportHooks = widget.reportHooks ??
+        buildReportHooks(_navigationController, emailAuth: _supabaseSessions);
 
     unawaited(_navigationController.initialize());
   }

@@ -4,6 +4,80 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import '../auth/api_session.dart';
 
+/// How the email OTP flow authenticates the rider.
+enum OtpFlowMode {
+  /// Links the email to the current anonymous session so contributor ID stays the same.
+  linkAnonymous,
+
+  /// Signs into an existing account that already owns the email (may switch user ID).
+  existingAccount,
+}
+
+enum OtpSendErrorKind { invalidEmail, rateLimited, network, server, rejected }
+
+sealed class OtpSendResult {
+  const OtpSendResult();
+}
+
+class OtpSent extends OtpSendResult {
+  const OtpSent({required this.email, required this.mode});
+
+  final String email;
+  final OtpFlowMode mode;
+}
+
+class OtpSendError extends OtpSendResult {
+  const OtpSendError(this.kind, {this.message});
+
+  final OtpSendErrorKind kind;
+  final String? message;
+}
+
+enum OtpVerifyErrorKind { invalidCode, expiredCode, rateLimited, network, server }
+
+sealed class OtpVerifyResult {
+  const OtpVerifyResult();
+}
+
+class OtpVerified extends OtpVerifyResult {
+  const OtpVerified({
+    required this.session,
+    required this.email,
+    required this.isAnonymous,
+    required this.accountSwitched,
+  });
+
+  final ApiSession session;
+  final String email;
+  final bool isAnonymous;
+  final bool accountSwitched;
+}
+
+class OtpVerifyError extends OtpVerifyResult {
+  const OtpVerifyError(this.kind, {this.message});
+
+  final OtpVerifyErrorKind kind;
+  final String? message;
+}
+
+/// Optional interface implemented by session providers that support email OTP sign-in.
+abstract interface class EmailOtpAuthClient {
+  String? get currentEmail;
+  String? get currentUserId;
+  bool get isAnonymous;
+
+  Future<OtpSendResult> sendEmailCode(
+    String email, {
+    OtpFlowMode? preferredMode,
+  });
+
+  Future<OtpVerifyResult> verifyEmailCode({
+    required String email,
+    required String code,
+    required OtpFlowMode mode,
+  });
+}
+
 /// Persistence slot for the Supabase refresh token across app restarts.
 abstract interface class SessionTokenStore {
   Future<String?> read();
@@ -69,14 +143,14 @@ class _RefreshTransientFailure extends _RefreshResult {
   const _RefreshTransientFailure();
 }
 
-/// Optional Supabase Anonymous Auth adapter for write endpoints.
+/// Optional Supabase Anonymous + Email OTP Auth adapter for write endpoints.
 ///
 /// Activated only when both `STREETEYE_SUPABASE_URL` and
 /// `STREETEYE_SUPABASE_ANON_KEY` are supplied at build time via `--dart-define`.
 /// Uses `package:http` directly so no extra native SDK is required.
-/// Persists the refresh token via [SessionTokenStore] so the same anonymous
-/// contributor is kept across app restarts.
-class SupabaseAnonSessionProvider implements SessionProvider {
+/// Persists the refresh token via [SessionTokenStore] so the same contributor
+/// is kept across app restarts.
+class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient {
   SupabaseAnonSessionProvider({
     required String supabaseUrl,
     required this.anonKey,
@@ -89,6 +163,8 @@ class SupabaseAnonSessionProvider implements SessionProvider {
         _client = client ?? http.Client(),
         _tokenStore = tokenStore ?? SecureSessionTokenStore();
 
+  static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
   final Uri _baseUri;
   final String anonKey;
   final http.Client _client;
@@ -97,8 +173,19 @@ class SupabaseAnonSessionProvider implements SessionProvider {
 
   ApiSession? _session;
   String? _refreshToken;
+  String? _email;
+  bool _isAnonymous = true;
   bool _tokenLoaded = false;
   Future<ApiSession?>? _inFlight;
+
+  @override
+  String? get currentEmail => _email;
+
+  @override
+  String? get currentUserId => _session?.userId;
+
+  @override
+  bool get isAnonymous => _isAnonymous;
 
   @override
   Future<ApiSession?> current({bool refresh = false}) {
@@ -108,6 +195,183 @@ class SupabaseAnonSessionProvider implements SessionProvider {
     final future = _obtainSession();
     _inFlight = future;
     return future.whenComplete(() => _inFlight = null);
+  }
+
+  @override
+  Future<OtpSendResult> sendEmailCode(
+    String rawEmail, {
+    OtpFlowMode? preferredMode,
+  }) async {
+    final email = rawEmail.trim().toLowerCase();
+    if (!_emailPattern.hasMatch(email)) {
+      return const OtpSendError(OtpSendErrorKind.invalidEmail);
+    }
+
+    if (preferredMode == OtpFlowMode.existingAccount) {
+      return _sendExistingAccountOtp(email);
+    }
+
+    final session = await current();
+    if (session == null) {
+      return const OtpSendError(OtpSendErrorKind.network);
+    }
+
+    if (!_isAnonymous && preferredMode == null) {
+      return _sendExistingAccountOtp(email);
+    }
+
+    var response = await _putUserEmail(email, session.accessToken);
+    if (response == null) {
+      return const OtpSendError(OtpSendErrorKind.network);
+    }
+    if (response.statusCode == 401) {
+      final refreshed = await current(refresh: true);
+      if (refreshed == null) {
+        return const OtpSendError(OtpSendErrorKind.network);
+      }
+      response = await _putUserEmail(email, refreshed.accessToken);
+      if (response == null) {
+        return const OtpSendError(OtpSendErrorKind.network);
+      }
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return OtpSent(email: email, mode: OtpFlowMode.linkAnonymous);
+    }
+
+    final errorInfo = _parseAuthError(response.bodyBytes);
+    if (_isEmailAlreadyRegistered(response.statusCode, errorInfo)) {
+      return _sendExistingAccountOtp(email);
+    }
+    if (response.statusCode == 429) {
+      return OtpSendError(OtpSendErrorKind.rateLimited, message: errorInfo.message);
+    }
+    if (response.statusCode >= 500 || response.statusCode == 408) {
+      return OtpSendError(OtpSendErrorKind.server, message: errorInfo.message);
+    }
+    return OtpSendError(OtpSendErrorKind.rejected, message: errorInfo.message);
+  }
+
+  @override
+  Future<OtpVerifyResult> verifyEmailCode({
+    required String email,
+    required String code,
+    required OtpFlowMode mode,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final trimmedCode = code.trim();
+    if (trimmedCode.length != 6) {
+      return const OtpVerifyError(OtpVerifyErrorKind.invalidCode);
+    }
+
+    final previousUserId = _session?.userId;
+    final headers = <String, String>{
+      'apikey': anonKey,
+      'Content-Type': 'application/json',
+      if (mode == OtpFlowMode.linkAnonymous && _session != null)
+        'Authorization': 'Bearer ${_session!.accessToken}',
+    };
+
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            _baseUri.resolve('/auth/v1/verify'),
+            headers: headers,
+            body: jsonEncode({
+              'type': mode == OtpFlowMode.linkAnonymous ? 'email_change' : 'email',
+              'email': normalizedEmail,
+              'token': trimmedCode,
+            }),
+          )
+          .timeout(timeout);
+    } on Object {
+      return const OtpVerifyError(OtpVerifyErrorKind.network);
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      Object? decoded;
+      try {
+        decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      } on FormatException {
+        return const OtpVerifyError(OtpVerifyErrorKind.server);
+      }
+      final session = await _storeFromAuthJson(decoded);
+      if (session == null) {
+        return const OtpVerifyError(OtpVerifyErrorKind.server);
+      }
+      final switched = previousUserId != null && previousUserId != session.userId;
+      return OtpVerified(
+        session: session,
+        email: _email ?? normalizedEmail,
+        isAnonymous: _isAnonymous,
+        accountSwitched: switched,
+      );
+    }
+
+    final errorInfo = _parseAuthError(response.bodyBytes);
+    if (response.statusCode == 429) {
+      return OtpVerifyError(OtpVerifyErrorKind.rateLimited, message: errorInfo.message);
+    }
+    if (response.statusCode >= 500 || response.statusCode == 408) {
+      return OtpVerifyError(OtpVerifyErrorKind.server, message: errorInfo.message);
+    }
+    final combined = '${errorInfo.code ?? ''} ${errorInfo.message ?? ''}'.toLowerCase();
+    if (combined.contains('expired')) {
+      return OtpVerifyError(OtpVerifyErrorKind.expiredCode, message: errorInfo.message);
+    }
+    return OtpVerifyError(OtpVerifyErrorKind.invalidCode, message: errorInfo.message);
+  }
+
+  Future<http.Response?> _putUserEmail(String email, String accessToken) async {
+    try {
+      return await _client
+          .put(
+            _baseUri.resolve('/auth/v1/user'),
+            headers: {
+              'apikey': anonKey,
+              'Authorization': 'Bearer $accessToken',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'email': email}),
+          )
+          .timeout(timeout);
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<OtpSendResult> _sendExistingAccountOtp(String email) async {
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            _baseUri.resolve('/auth/v1/otp'),
+            headers: {
+              'apikey': anonKey,
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'email': email,
+              'create_user': false,
+            }),
+          )
+          .timeout(timeout);
+    } on Object {
+      return const OtpSendError(OtpSendErrorKind.network);
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return OtpSent(email: email, mode: OtpFlowMode.existingAccount);
+    }
+    final errorInfo = _parseAuthError(response.bodyBytes);
+    if (response.statusCode == 429) {
+      return OtpSendError(OtpSendErrorKind.rateLimited, message: errorInfo.message);
+    }
+    if (response.statusCode >= 500 || response.statusCode == 408) {
+      return OtpSendError(OtpSendErrorKind.server, message: errorInfo.message);
+    }
+    return OtpSendError(OtpSendErrorKind.rejected, message: errorInfo.message);
   }
 
   Future<ApiSession?> _obtainSession() async {
@@ -197,37 +461,86 @@ class SupabaseAnonSessionProvider implements SessionProvider {
     if (accessToken == null || accessToken.isEmpty) return null;
     final parsed = FixedTokenSessionProvider.fromJwt(accessToken);
     if (parsed == null) return null;
+    final claims = _extractClaims(accessToken);
     final userMap = raw['user'];
     final userIdFromBody =
         userMap is Map ? userMap['id']?.toString() : null;
-    final claims = _extractSub(accessToken);
+    final sub = claims?['sub'] is String ? claims!['sub'] as String : null;
     final userId = (userIdFromBody != null && userIdFromBody.isNotEmpty)
         ? userIdFromBody
-        : claims;
+        : sub;
     if (userId == null || userId.isEmpty) return null;
+
+    final emailFromBody = userMap is Map ? userMap['email']?.toString() : null;
+    final emailFromJwt = claims?['email'] is String ? claims!['email'] as String : null;
+    final resolvedEmail = (emailFromBody != null && emailFromBody.isNotEmpty)
+        ? emailFromBody
+        : (emailFromJwt != null && emailFromJwt.isNotEmpty ? emailFromJwt : null);
+
+    final anonFromBody = userMap is Map ? userMap['is_anonymous'] : null;
+    final anonFromJwt = claims?['is_anonymous'];
+    final bool resolvedAnon;
+    if (anonFromBody is bool) {
+      resolvedAnon = anonFromBody;
+    } else if (anonFromJwt is bool) {
+      resolvedAnon = anonFromJwt;
+    } else {
+      resolvedAnon = resolvedEmail == null;
+    }
+
     final refreshToken = raw['refresh_token']?.toString();
     if (refreshToken != null && refreshToken.isNotEmpty) {
       _refreshToken = refreshToken;
       _tokenLoaded = true;
       await _tokenStore.write(refreshToken);
     }
+    _email = resolvedEmail;
+    _isAnonymous = resolvedAnon;
     _session = ApiSession(userId: userId, accessToken: accessToken);
     return _session;
   }
 
-  static String? _extractSub(String jwt) {
+  static bool _isEmailAlreadyRegistered(int statusCode, _AuthErrorInfo info) {
+    if (statusCode != 400 && statusCode != 409 && statusCode != 422) return false;
+    final code = (info.code ?? '').toLowerCase();
+    if (code == 'email_exists' || code == 'user_already_exists') return true;
+    final message = (info.message ?? '').toLowerCase();
+    return message.contains('already registered') ||
+        message.contains('already been registered') ||
+        message.contains('email_exists') ||
+        message.contains('already exists');
+  }
+
+  static _AuthErrorInfo _parseAuthError(List<int> bodyBytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bodyBytes));
+      if (decoded is! Map) return const _AuthErrorInfo();
+      final code = (decoded['error_code'] ?? decoded['code'] ?? decoded['error'])?.toString();
+      final msg = (decoded['msg'] ?? decoded['message'] ?? decoded['error_description'])?.toString();
+      return _AuthErrorInfo(code: code, message: msg);
+    } on FormatException {
+      return const _AuthErrorInfo();
+    }
+  }
+
+  static Map<String, Object?>? _extractClaims(String jwt) {
     final parts = jwt.split('.');
     if (parts.length != 3) return null;
     try {
       final claims = jsonDecode(
         utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
       );
-      final sub = claims is Map ? claims['sub'] : null;
-      return sub is String && sub.isNotEmpty ? sub : null;
+      return claims is Map ? Map<String, Object?>.from(claims) : null;
     } on FormatException {
       return null;
     }
   }
 
   void close() => _client.close();
+}
+
+class _AuthErrorInfo {
+  const _AuthErrorInfo({this.code, this.message});
+  final String? code;
+  final String? message;
 }

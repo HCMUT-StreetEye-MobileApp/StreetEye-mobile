@@ -25,21 +25,31 @@ class _MemoryTokenStore implements SessionTokenStore {
   }
 }
 
-String _fakeJwt(String userId) {
+String _fakeJwt(String userId, {String? email, bool isAnonymous = true}) {
   String part(Object json) =>
       base64Url.encode(utf8.encode(jsonEncode(json))).replaceAll('=', '');
-  return '${part({'alg': 'HS256'})}.${part({'sub': userId})}.sig';
+  return '${part({'alg': 'HS256'})}.${part({
+        'sub': userId,
+        'is_anonymous': isAnonymous,
+        'email': ?email,
+      })}.sig';
 }
 
 http.Response _authResponse({
   required String userId,
   required String refreshToken,
+  String? email,
+  bool isAnonymous = true,
 }) {
   return http.Response(
     jsonEncode({
-      'access_token': _fakeJwt(userId),
+      'access_token': _fakeJwt(userId, email: email, isAnonymous: isAnonymous),
       'refresh_token': refreshToken,
-      'user': {'id': userId},
+      'user': {
+        'id': userId,
+        'is_anonymous': isAnonymous,
+        'email': ?email,
+      },
     }),
     200,
     headers: {'content-type': 'application/json'},
@@ -219,5 +229,226 @@ void main() {
     expect(calls, 1);
     expect(results[0]?.userId, 'user-shared');
     expect(results[1]?.userId, 'user-shared');
+  });
+
+  group('Email OTP linking and sign-in', () {
+    test('links email to anonymous session and keeps the same userId', () async {
+      final store = _MemoryTokenStore();
+      final requests = <http.Request>[];
+
+      final client = MockClient((req) async {
+        requests.add(req);
+        if (req.url.path == '/auth/v1/signup') {
+          return _authResponse(userId: 'anon-1', refreshToken: 'rt-1');
+        }
+        if (req.url.path == '/auth/v1/user' && req.method == 'PUT') {
+          expect(req.headers['Authorization'], startsWith('Bearer '));
+          expect(jsonDecode(req.body), {'email': 'rider@example.com'});
+          return http.Response(jsonEncode({'id': 'anon-1'}), 200);
+        }
+        if (req.url.path == '/auth/v1/verify' && req.method == 'POST') {
+          expect(jsonDecode(req.body), {
+            'type': 'email_change',
+            'email': 'rider@example.com',
+            'token': '123456',
+          });
+          return _authResponse(
+            userId: 'anon-1',
+            refreshToken: 'rt-linked',
+            email: 'rider@example.com',
+            isAnonymous: false,
+          );
+        }
+        fail('Unexpected request: ${req.method} ${req.url}');
+      });
+
+      final provider = SupabaseAnonSessionProvider(
+        supabaseUrl: supabaseUrl,
+        anonKey: anonKey,
+        client: client,
+        tokenStore: store,
+      );
+
+      final sendResult = await provider.sendEmailCode('  Rider@Example.com ');
+      expect(sendResult, isA<OtpSent>());
+      final sent = sendResult as OtpSent;
+      expect(sent.email, 'rider@example.com');
+      expect(sent.mode, OtpFlowMode.linkAnonymous);
+
+      final verifyResult = await provider.verifyEmailCode(
+        email: sent.email,
+        code: '123456',
+        mode: sent.mode,
+      );
+      expect(verifyResult, isA<OtpVerified>());
+      final verified = verifyResult as OtpVerified;
+      expect(verified.session.userId, 'anon-1');
+      expect(verified.email, 'rider@example.com');
+      expect(verified.isAnonymous, isFalse);
+      expect(verified.accountSwitched, isFalse);
+      expect(provider.isAnonymous, isFalse);
+      expect(provider.currentEmail, 'rider@example.com');
+      expect(store.value, 'rt-linked');
+    });
+
+    test('falls back to existing-account OTP when email is already registered',
+        () async {
+      final store = _MemoryTokenStore();
+      final client = MockClient((req) async {
+        if (req.url.path == '/auth/v1/signup') {
+          return _authResponse(userId: 'anon-1', refreshToken: 'rt-1');
+        }
+        if (req.url.path == '/auth/v1/user' && req.method == 'PUT') {
+          return http.Response(
+            jsonEncode({
+              'error_code': 'email_exists',
+              'msg': 'A user with this email address has already been registered',
+            }),
+            422,
+          );
+        }
+        if (req.url.path == '/auth/v1/otp' && req.method == 'POST') {
+          expect(jsonDecode(req.body), {
+            'email': 'taken@example.com',
+            'create_user': false,
+          });
+          return http.Response('{}', 200);
+        }
+        if (req.url.path == '/auth/v1/verify' && req.method == 'POST') {
+          expect(jsonDecode(req.body), {
+            'type': 'email',
+            'email': 'taken@example.com',
+            'token': '654321',
+          });
+          return _authResponse(
+            userId: 'existing-99',
+            refreshToken: 'rt-existing',
+            email: 'taken@example.com',
+            isAnonymous: false,
+          );
+        }
+        fail('Unexpected request: ${req.method} ${req.url}');
+      });
+
+      final provider = SupabaseAnonSessionProvider(
+        supabaseUrl: supabaseUrl,
+        anonKey: anonKey,
+        client: client,
+        tokenStore: store,
+      );
+
+      final sendResult = await provider.sendEmailCode('taken@example.com');
+      expect(sendResult, isA<OtpSent>());
+      final sent = sendResult as OtpSent;
+      expect(sent.mode, OtpFlowMode.existingAccount);
+
+      final verifyResult = await provider.verifyEmailCode(
+        email: sent.email,
+        code: '654321',
+        mode: sent.mode,
+      );
+      expect(verifyResult, isA<OtpVerified>());
+      final verified = verifyResult as OtpVerified;
+      expect(verified.session.userId, 'existing-99');
+      expect(verified.accountSwitched, isTrue);
+      expect(store.value, 'rt-existing');
+    });
+
+    test('maps invalid email, network, rate-limit, server, and OTP errors cleanly',
+        () async {
+      final store = _MemoryTokenStore();
+      var step = 0;
+
+      final client = MockClient((req) async {
+        if (req.url.path == '/auth/v1/signup') {
+          return _authResponse(userId: 'anon-1', refreshToken: 'rt-1');
+        }
+        step++;
+        if (req.url.path == '/auth/v1/user') {
+          return switch (step) {
+            1 => throw http.ClientException('offline'),
+            2 => http.Response(jsonEncode({'msg': 'too many'}), 429),
+            _ => http.Response('err', 503),
+          };
+        }
+        if (req.url.path == '/auth/v1/verify') {
+          return switch (step) {
+            4 => http.Response(
+                jsonEncode({'error_code': 'otp_invalid', 'msg': 'Token invalid'}),
+                403,
+              ),
+            _ => http.Response(
+                jsonEncode({'error_code': 'otp_expired', 'msg': 'Token has expired'}),
+                403,
+              ),
+          };
+        }
+        fail('Unexpected request: ${req.url}');
+      });
+
+      final provider = SupabaseAnonSessionProvider(
+        supabaseUrl: supabaseUrl,
+        anonKey: anonKey,
+        client: client,
+        tokenStore: store,
+      );
+
+      final badEmail = await provider.sendEmailCode('not-an-email');
+      expect((badEmail as OtpSendError).kind, OtpSendErrorKind.invalidEmail);
+      expect(step, 0);
+
+      final netErr = await provider.sendEmailCode('a@b.co');
+      expect((netErr as OtpSendError).kind, OtpSendErrorKind.network);
+
+      final rateErr = await provider.sendEmailCode('a@b.co');
+      expect((rateErr as OtpSendError).kind, OtpSendErrorKind.rateLimited);
+
+      final srvErr = await provider.sendEmailCode('a@b.co');
+      expect((srvErr as OtpSendError).kind, OtpSendErrorKind.server);
+
+      final wrongCode = await provider.verifyEmailCode(
+        email: 'a@b.co',
+        code: '111111',
+        mode: OtpFlowMode.linkAnonymous,
+      );
+      expect((wrongCode as OtpVerifyError).kind, OtpVerifyErrorKind.invalidCode);
+
+      final expiredCode = await provider.verifyEmailCode(
+        email: 'a@b.co',
+        code: '222222',
+        mode: OtpFlowMode.linkAnonymous,
+      );
+      expect((expiredCode as OtpVerifyError).kind, OtpVerifyErrorKind.expiredCode);
+    });
+
+    test('refreshes expired anonymous token once when linking email returns 401',
+        () async {
+      final store = _MemoryTokenStore()..value = 'rt-old';
+      var putAttempts = 0;
+
+      final client = MockClient((req) async {
+        if (req.url.path == '/auth/v1/token') {
+          return _authResponse(userId: 'anon-1', refreshToken: 'rt-fresh');
+        }
+        if (req.url.path == '/auth/v1/user') {
+          putAttempts++;
+          if (putAttempts == 1) return http.Response('unauthorized', 401);
+          return http.Response('{}', 200);
+        }
+        fail('Unexpected request: ${req.url}');
+      });
+
+      final provider = SupabaseAnonSessionProvider(
+        supabaseUrl: supabaseUrl,
+        anonKey: anonKey,
+        client: client,
+        tokenStore: store,
+      );
+
+      final result = await provider.sendEmailCode('rider@example.com');
+      expect(result, isA<OtpSent>());
+      expect(putAttempts, 2);
+      expect(store.value, 'rt-fresh');
+    });
   });
 }
