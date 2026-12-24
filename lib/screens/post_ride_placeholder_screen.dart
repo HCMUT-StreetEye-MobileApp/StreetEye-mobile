@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
@@ -66,7 +67,7 @@ class PostRideBridgeScreen extends StatelessWidget {
                           borderRadius: StreetEyeRadii.card,
                         ),
                         child: Text(
-                          'Có $queuedCount đóng góp đã lưu cục bộ trong SQLite và đang chờ phiên đăng nhập Supabase (P2/P5) để đồng bộ.',
+                          'Có $queuedCount đóng góp đang chờ phiên đăng nhập Supabase (P2/P5) để đồng bộ lên máy chủ.',
                           style: StreetEyeTypography.caption.copyWith(
                             color: StreetEyeColors.warningInk,
                             fontWeight: FontWeight.w700,
@@ -89,7 +90,10 @@ class PostRideBridgeScreen extends StatelessWidget {
                           key: ValueKey(bump.id),
                           bump: bump,
                           timeLabel: _formatTime(bump.observedAt),
-                          onConfirm: () => contributions.confirmBump(bump.id),
+                          onConfirm: (type) => contributions.confirmBump(
+                            bump.id,
+                            hazardType: type,
+                          ),
                           onDismiss: () => contributions.dismissBump(bump.id),
                         ),
                     ],
@@ -100,10 +104,11 @@ class PostRideBridgeScreen extends StatelessWidget {
                         style: StreetEyeTypography.titleMedium,
                       ),
                       const SizedBox(height: StreetEyeSpacing.sm),
-                      for (final item in items.reversed.take(10))
+                      for (final item in items.reversed.take(15))
                         _OutboxStatusTile(
                           key: ValueKey(item.id),
                           item: item,
+                          timeLabel: _formatTime(item.createdAt),
                         ),
                     ],
                   ],
@@ -114,7 +119,7 @@ class PostRideBridgeScreen extends StatelessWidget {
   }
 }
 
-class _BumpReviewCard extends StatelessWidget {
+class _BumpReviewCard extends StatefulWidget {
   const _BumpReviewCard({
     super.key,
     required this.bump,
@@ -125,12 +130,29 @@ class _BumpReviewCard extends StatelessWidget {
 
   final BumpCandidate bump;
   final String timeLabel;
-  final VoidCallback onConfirm;
+  final ValueChanged<HazardType> onConfirm;
   final VoidCallback onDismiss;
 
   @override
+  State<_BumpReviewCard> createState() => _BumpReviewCardState();
+}
+
+class _BumpReviewCardState extends State<_BumpReviewCard> {
+  HazardType _selectedType = HazardType.pothole;
+
+  String _confirmButtonLabel() => switch (_selectedType) {
+        HazardType.pothole => 'Là ổ gà',
+        HazardType.flood => 'Ngập nước',
+        HazardType.roadwork => 'Công trình',
+        HazardType.unknown => 'Xác nhận',
+      };
+
+  @override
   Widget build(BuildContext context) {
-    final acc = bump.accuracyM != null ? 'GPS ±${bump.accuracyM!.round()} m' : 'GPS chưa rõ';
+    final bump = widget.bump;
+    final acc = bump.accuracyM != null
+        ? 'GPS ±${bump.accuracyM!.round()} m'
+        : 'GPS chưa rõ';
     return Container(
       margin: const EdgeInsets.only(bottom: StreetEyeSpacing.md),
       padding: const EdgeInsets.all(StreetEyeSpacing.lg),
@@ -163,7 +185,7 @@ class _BumpReviewCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '$timeLabel · ${bump.latitude.toStringAsFixed(4)}, ${bump.longitude.toStringAsFixed(4)}',
+                      '${widget.timeLabel} · ${bump.latitude.toStringAsFixed(4)}, ${bump.longitude.toStringAsFixed(4)}',
                       style: StreetEyeTypography.titleMedium,
                     ),
                     Text(
@@ -175,19 +197,44 @@ class _BumpReviewCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: StreetEyeSpacing.sm),
+          Wrap(
+            spacing: StreetEyeSpacing.sm,
+            runSpacing: 4,
+            children: [
+              ChoiceChip(
+                label: const Text('Ổ gà'),
+                selected: _selectedType == HazardType.pothole,
+                onSelected: (_) =>
+                    setState(() => _selectedType = HazardType.pothole),
+              ),
+              ChoiceChip(
+                label: const Text('Ngập nước'),
+                selected: _selectedType == HazardType.flood,
+                onSelected: (_) =>
+                    setState(() => _selectedType = HazardType.flood),
+              ),
+              ChoiceChip(
+                label: const Text('Công trình'),
+                selected: _selectedType == HazardType.roadwork,
+                onSelected: (_) =>
+                    setState(() => _selectedType = HazardType.roadwork),
+              ),
+            ],
+          ),
           const SizedBox(height: StreetEyeSpacing.md),
           Row(
             children: [
               Expanded(
                 child: OutlinedButton(
-                  onPressed: onDismiss,
+                  onPressed: widget.onDismiss,
                   child: const Text('Bỏ qua'),
                 ),
               ),
               const SizedBox(width: StreetEyeSpacing.md),
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: onConfirm,
+                  onPressed: () => widget.onConfirm(_selectedType),
                   style: ElevatedButton.styleFrom(
                     minimumSize: const Size(
                       StreetEyeSpacing.minTouchTarget,
@@ -195,7 +242,7 @@ class _BumpReviewCard extends StatelessWidget {
                     ),
                   ),
                   icon: const Icon(Icons.check_rounded, size: 18),
-                  label: const Text('Là ổ gà'),
+                  label: Text(_confirmButtonLabel()),
                 ),
               ),
             ],
@@ -207,9 +254,53 @@ class _BumpReviewCard extends StatelessWidget {
 }
 
 class _OutboxStatusTile extends StatelessWidget {
-  const _OutboxStatusTile({super.key, required this.item});
+  const _OutboxStatusTile({
+    super.key,
+    required this.item,
+    required this.timeLabel,
+  });
 
   final OutboxItem item;
+  final String timeLabel;
+
+  String _hazardLabel(String? type) => switch (type) {
+        'pothole' => 'Ổ gà',
+        'flood' => 'Ngập nước',
+        'roadwork' => 'Công trình',
+        'unknown' => 'Khác',
+        _ => 'Không rõ',
+      };
+
+  String _describePayload() {
+    final fallbackId = item.id.length >= 8 ? item.id.substring(0, 8) : item.id;
+    try {
+      final decoded = jsonDecode(item.payload);
+      if (decoded is! Map) {
+        return '${item.isVerification ? 'Xác thực' : 'Báo cáo'} #$fallbackId';
+      }
+      if (item.isVerification) {
+        final result = decoded['result']?.toString();
+        final label = switch (result) {
+          'still_present' => 'Vẫn còn',
+          'cleared' => 'Đã hết',
+          _ => 'Đã phản hồi',
+        };
+        return 'Xác thực · $label';
+      }
+      final source = decoded['source']?.toString();
+      final method = decoded['classification_method']?.toString();
+      final hazard = _hazardLabel(decoded['hazard_type']?.toString());
+      if (source == 'sensor_confirmed') {
+        return 'Cảm biến xóc · $hazard';
+      }
+      if (method == 'timeout') {
+        return 'Báo nhanh · Chưa phân loại (4s)';
+      }
+      return 'Báo nhanh · $hazard';
+    } on FormatException {
+      return '${item.isVerification ? 'Xác thực' : 'Báo cáo'} #$fallbackId';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -220,7 +311,7 @@ class _OutboxStatusTile extends StatelessWidget {
           StreetEyeColors.etaGreen,
         ),
       OutboxStatus.queued => (
-          'Chờ gửi (${item.attempts})',
+          item.attempts > 0 ? 'Chờ gửi (${item.attempts})' : 'Chờ gửi',
           StreetEyeColors.primaryBlueSoft,
           StreetEyeColors.primaryBlue,
         ),
@@ -241,12 +332,21 @@ class _OutboxStatusTile extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              '${item.isVerification ? 'Xác thực' : 'Báo cáo'} #${item.id.substring(0, 8)}',
-              style: StreetEyeTypography.bodyMedium.copyWith(
-                color: StreetEyeColors.inkPrimary,
-                fontWeight: FontWeight.w700,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _describePayload(),
+                  style: StreetEyeTypography.bodyMedium.copyWith(
+                    color: StreetEyeColors.inkPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  '$timeLabel · #${item.id.length >= 8 ? item.id.substring(0, 8) : item.id}',
+                  style: StreetEyeTypography.caption,
+                ),
+              ],
             ),
           ),
           Container(

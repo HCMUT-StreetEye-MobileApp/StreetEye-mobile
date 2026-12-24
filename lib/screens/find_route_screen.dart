@@ -127,7 +127,7 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
                         onBack: _closeSearchSheet,
                         onChanged: c.searchDestination,
                         onSubmitted: (value) async {
-                          await c.searchDestination(value);
+                          await c.searchDestination(value, immediate: true);
                           if (!mounted) return;
                           if (c.searchResults.isNotEmpty) {
                             _selectPlace(c.searchResults.first);
@@ -243,11 +243,11 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
                 ),
               ),
 
-            // Hint pill when nothing is tapped yet (teaches tap-on-map directions)
+            // Hint pill when nothing is tapped yet (clears "© OpenStreetMap" badge at bottom-left)
             if (!_searchSheetOpen && !hasDroppedCard)
               Positioned(
                 left: StreetEyeSpacing.lg,
-                bottom: StreetEyeSpacing.lg,
+                bottom: 34,
                 right: 84,
                 child: Align(
                   alignment: Alignment.bottomLeft,

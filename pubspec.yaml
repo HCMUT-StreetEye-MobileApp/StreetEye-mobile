@@ -76,6 +76,7 @@ flutter:
   assets:
     - assets/icons/
     - assets/images/
+    - assets/images/landmarks/
 
   # Be Vietnam Pro, bundled so text renders the same offline (license: assets/fonts/OFL.txt).
   fonts:

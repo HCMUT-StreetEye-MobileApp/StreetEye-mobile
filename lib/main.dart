@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'config/streeteye_env.dart';
@@ -6,6 +7,8 @@ import 'screens/app_shell_screen.dart';
 import 'services/adapters/p2_hooks.dart';
 import 'services/adapters/route_planner_service.dart';
 import 'services/adapters/streeteye_catalog_adapter.dart';
+import 'services/adapters/supabase_anon_session_provider.dart';
+import 'services/adapters/web_contribution_store.dart';
 import 'services/auth/api_session.dart';
 import 'services/contributions/contribution_repository.dart';
 import 'services/contributions/contribution_store.dart';
@@ -44,6 +47,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
   late final StreetEyeEnv _env;
   late final OfflineRouteRepository _offlineRoutes;
   late final ContributionRepository _contributions;
+  SupabaseAnonSessionProvider? _supabaseSessions;
   late final BumpRecorder _bumpRecorder;
   late final LocationService _locationService;
   late final AudioRadarService _audioService;
@@ -63,11 +67,19 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       api: apiForRoutes,
       store: RouteCacheStore(),
     );
+    final SessionProvider sessionProvider =
+        FixedTokenSessionProvider.fromJwt(_env.devAccessToken) ??
+            (_env.hasSupabaseAnonConfig
+                ? (_supabaseSessions = SupabaseAnonSessionProvider(
+                    supabaseUrl: _env.supabaseUrl,
+                    anonKey: _env.supabaseAnonKey,
+                  ))
+                : const NoSessionProvider());
+
     _contributions = ContributionRepository(
       api: apiForContributions,
-      store: ContributionStore(),
-      sessions: FixedTokenSessionProvider.fromJwt(_env.devAccessToken) ??
-          const NoSessionProvider(),
+      store: kIsWeb ? InMemoryContributionStore() : ContributionStore(),
+      sessions: sessionProvider,
       dataMode: _env.dataMode,
     );
     _bumpRecorder = BumpRecorder(onBump: _contributions.recordBump);
@@ -111,6 +123,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
     _permissionController.dispose();
     _bumpRecorder.dispose();
     _contributions.dispose();
+    _supabaseSessions?.close();
     _offlineRoutes.dispose();
     unawaited(_locationService.stop());
     unawaited(_audioService.dispose());

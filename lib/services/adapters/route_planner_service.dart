@@ -99,6 +99,8 @@ abstract final class StreetEyePilotData {
               approachBearing: 90,
               exitBearing: 0,
               distanceFromStartMeters: 220,
+              segmentDistanceMeters: 220,
+              afterTurnDistanceMeters: 220,
             ),
           ],
         ),
@@ -136,6 +138,8 @@ abstract final class StreetEyePilotData {
             approachBearing: 90,
             exitBearing: 0,
             distanceFromStartMeters: 310,
+            segmentDistanceMeters: 310,
+            afterTurnDistanceMeters: 220,
           ),
           RouteManeuver(
             maneuverId: 'q10-turn-2',
@@ -145,6 +149,8 @@ abstract final class StreetEyePilotData {
             approachBearing: 0,
             exitBearing: 270,
             distanceFromStartMeters: 530,
+            segmentDistanceMeters: 220,
+            afterTurnDistanceMeters: 80,
           ),
         ],
       ),
@@ -175,6 +181,8 @@ abstract final class StreetEyePilotData {
             approachBearing: 90,
             exitBearing: 10,
             distanceFromStartMeters: 350,
+            segmentDistanceMeters: 350,
+            afterTurnDistanceMeters: 420,
           ),
         ],
       ),
@@ -226,6 +234,7 @@ class OsrmRoutePlannerService implements RoutePlannerService {
         'lat': '10.7726',
         'lon': '106.6602',
         'limit': '7',
+        'lang': 'default',
       });
       final response = await _client
           .get(uri, headers: _geocoderHeaders)
@@ -264,6 +273,7 @@ class OsrmRoutePlannerService implements RoutePlannerService {
       final uri = Uri.https('photon.komoot.io', '/reverse', {
         'lat': point.latitude.toStringAsFixed(6),
         'lon': point.longitude.toStringAsFixed(6),
+        'lang': 'default',
       });
       final response = await _client
           .get(uri, headers: _geocoderHeaders)
@@ -410,7 +420,7 @@ class OsrmRoutePlannerService implements RoutePlannerService {
         throw const FormatException('Unexpected OSRM response');
       }
 
-      final routes = <PlannedRouteOption>[];
+      final parsedEntries = <({PlannedRouteOption route, Map<String, double> roadDistances})>[];
       final rawRoutes = body['routes'] as List;
       for (var i = 0; i < rawRoutes.length && i < 2; i++) {
         final r = rawRoutes[i];
@@ -422,10 +432,12 @@ class OsrmRoutePlannerService implements RoutePlannerService {
           destination: destination,
           dataMode: dataMode,
         );
-        if (parsed != null) routes.add(parsed);
+        if (parsed != null) parsedEntries.add(parsed);
       }
 
-      if (routes.isNotEmpty) return routes;
+      if (parsedEntries.isNotEmpty) {
+        return _withDistinctViaSummaries(parsedEntries);
+      }
     } on Object {
       // Fall back to curated demo routes when offline or OSRM unavailable.
     }
@@ -438,7 +450,7 @@ class OsrmRoutePlannerService implements RoutePlannerService {
     );
   }
 
-  PlannedRouteOption? _parseOsrmRoute(
+  ({PlannedRouteOption route, Map<String, double> roadDistances})? _parseOsrmRoute(
     Map raw, {
     required int index,
     required String originLabel,
@@ -464,7 +476,8 @@ class OsrmRoutePlannerService implements RoutePlannerService {
 
     final maneuvers = <RouteManeuver>[];
     var cumulativeDist = 0.0;
-    final roadNames = <String>[];
+    var prevStepDistance = 0.0;
+    final roadDistances = <String, double>{};
     final legs = raw['legs'];
     if (legs is List) {
       var stepCounter = 0;
@@ -477,10 +490,9 @@ class OsrmRoutePlannerService implements RoutePlannerService {
           final mLoc = maneuver['location'] as List;
           if (mLoc.length < 2 || mLoc[0] is! num || mLoc[1] is! num) continue;
           final roadName = step['name']?.toString().trim();
-          if (roadName != null &&
-              roadName.isNotEmpty &&
-              !roadNames.contains(roadName)) {
-            roadNames.add(roadName);
+          final stepDist = (step['distance'] as num?)?.toDouble() ?? 0;
+          if (roadName != null && roadName.isNotEmpty) {
+            roadDistances[roadName] = (roadDistances[roadName] ?? 0) + stepDist;
           }
           final bearingBefore = (maneuver['bearing_before'] as num?)?.toDouble();
           final bearingAfter = (maneuver['bearing_after'] as num?)?.toDouble();
@@ -508,34 +520,92 @@ class OsrmRoutePlannerService implements RoutePlannerService {
               approachBearing: bearingBefore,
               exitBearing: bearingAfter,
               distanceFromStartMeters: cumulativeDist,
+              segmentDistanceMeters: prevStepDistance,
+              afterTurnDistanceMeters: stepDist,
             ));
           }
-          cumulativeDist += (step['distance'] as num?)?.toDouble() ?? 0;
+          cumulativeDist += stepDist;
+          prevStepDistance = stepDist;
         }
       }
     }
 
     final distanceMeters = (raw['distance'] as num?)?.toDouble() ?? cumulativeDist;
     final durationSeconds = ((raw['duration'] as num?)?.toDouble() ?? 600).round();
-    final viaSummary = roadNames.take(2).join(' · ');
+    final sortedRoads = roadDistances.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final viaSummary = sortedRoads.take(2).map((e) => e.key).join(' · ');
 
-    return PlannedRouteOption(
-      id: 'osrm-${destination.id}-$index',
-      routeRevision:
-          'osrm-${destination.regionKey}-${destination.id}-r$index-${distanceMeters.round()}',
-      label: index == 0 ? 'Tuyến nhanh nhất' : 'Tuyến thay thế',
-      summaryNote: viaSummary.isNotEmpty
-          ? 'Qua $viaSummary'
-          : (index == 0 ? 'Tuyến đề xuất từ bản đồ' : 'Lộ trình thay thế'),
-      distanceMeters: distanceMeters,
-      durationSeconds: durationSeconds,
-      geometry: thinned,
-      maneuvers: maneuvers,
-      originLabel: originLabel,
-      destination: destination,
-      dataMode: dataMode,
-      isAlternative: index > 0,
+    return (
+      route: PlannedRouteOption(
+        id: 'osrm-${destination.id}-$index',
+        routeRevision:
+            'osrm-${destination.regionKey}-${destination.id}-r$index-${distanceMeters.round()}',
+        label: index == 0 ? 'Tuyến nhanh nhất' : 'Tuyến thay thế',
+        summaryNote: viaSummary.isNotEmpty
+            ? 'Qua $viaSummary'
+            : (index == 0 ? 'Tuyến đề xuất từ bản đồ' : 'Lộ trình thay thế'),
+        distanceMeters: distanceMeters,
+        durationSeconds: durationSeconds,
+        geometry: thinned,
+        maneuvers: maneuvers,
+        originLabel: originLabel,
+        destination: destination,
+        dataMode: dataMode,
+        isAlternative: index > 0,
+      ),
+      roadDistances: roadDistances,
     );
+  }
+
+  List<PlannedRouteOption> _withDistinctViaSummaries(
+    List<({PlannedRouteOption route, Map<String, double> roadDistances})> entries,
+  ) {
+    if (entries.length < 2) return [entries.first.route];
+
+    final out = <PlannedRouteOption>[];
+    for (var i = 0; i < entries.length; i++) {
+      final current = entries[i];
+      final otherRoads = <String>{};
+      for (var j = 0; j < entries.length; j++) {
+        if (i == j) continue;
+        otherRoads.addAll(entries[j].roadDistances.keys);
+      }
+
+      final uniqueRoads = current.roadDistances.entries
+          .where((e) => !otherRoads.contains(e.key))
+          .toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+
+      final chosen = uniqueRoads.isNotEmpty
+          ? uniqueRoads.take(2).map((e) => e.key).toList()
+          : (current.roadDistances.entries.toList()
+                ..sort((a, b) => b.value.compareTo(a.value)))
+              .take(2)
+              .map((e) => e.key)
+              .toList();
+
+      final summary = chosen.isNotEmpty
+          ? 'Qua ${chosen.join(' · ')}'
+          : current.route.summaryNote;
+      final r = current.route;
+      out.add(PlannedRouteOption(
+        id: r.id,
+        routeRevision: r.routeRevision,
+        label: r.label,
+        summaryNote: summary,
+        distanceMeters: r.distanceMeters,
+        durationSeconds: r.durationSeconds,
+        geometry: r.geometry,
+        maneuvers: r.maneuvers,
+        originLabel: r.originLabel,
+        destination: r.destination,
+        dataMode: r.dataMode,
+        isAlternative: r.isAlternative,
+        isOfflineFallback: r.isOfflineFallback,
+      ));
+    }
+    return out;
   }
 
   String _buildInstructionVi({

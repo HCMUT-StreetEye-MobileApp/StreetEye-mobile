@@ -69,6 +69,15 @@ class HazardEvidencePhoto {
   final String? caption;
   final DateTime? urlExpiresAt;
 
+  bool get isBundledAsset => url.trim().startsWith('asset://');
+
+  String get assetPath {
+    final trimmed = url.trim();
+    return trimmed.startsWith('asset://')
+        ? trimmed.substring('asset://'.length)
+        : trimmed;
+  }
+
   bool isExpired(DateTime now) =>
       urlExpiresAt != null && !now.isBefore(urlExpiresAt!);
 }

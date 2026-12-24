@@ -156,17 +156,59 @@ class _SingleHazardContent extends StatelessWidget {
             borderRadius: StreetEyeRadii.control,
             child: AspectRatio(
               aspectRatio: 16 / 9,
-              child: Image.network(
-                validPhoto.url,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  color: StreetEyeColors.surfaceSubtle,
-                  alignment: Alignment.center,
-                  child: const Text(
-                    'Ảnh minh chứng tạm không khả dụng',
-                    style: StreetEyeTypography.caption,
-                  ),
-                ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (validPhoto.isBundledAsset)
+                    Image.asset(
+                      validPhoto.assetPath,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        color: StreetEyeColors.surfaceSubtle,
+                        alignment: Alignment.center,
+                        child: const Text(
+                          'Ảnh minh chứng tạm không khả dụng',
+                          style: StreetEyeTypography.caption,
+                        ),
+                      ),
+                    )
+                  else
+                    Image.network(
+                      validPhoto.url,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        color: StreetEyeColors.surfaceSubtle,
+                        alignment: Alignment.center,
+                        child: const Text(
+                          'Ảnh minh chứng tạm không khả dụng',
+                          style: StreetEyeTypography.caption,
+                        ),
+                      ),
+                    ),
+                  if (validPhoto.caption != null &&
+                      validPhoto.caption!.trim().isNotEmpty)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        color: const Color(0xAA0F172A),
+                        child: Text(
+                          validPhoto.caption!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: StreetEyeTypography.caption.copyWith(
+                            color: StreetEyeColors.inkOnDark,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -228,6 +270,7 @@ class _ClusterContent extends StatelessWidget {
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, index) {
               final h = cluster.hazards[index];
+              final hasPhoto = h.photos.any((p) => !p.isExpired(DateTime.now().toUtc()));
               return ListTile(
                 key: ValueKey(h.id),
                 contentPadding: const EdgeInsets.symmetric(vertical: 4),
@@ -243,6 +286,26 @@ class _ClusterContent extends StatelessWidget {
                   '${h.roadRef ?? 'Trên tuyến'} · ${h.verificationStatusLabelVi}',
                   style: StreetEyeTypography.caption,
                 ),
+                trailing: Icon(
+                  hasPhoto
+                      ? Icons.photo_camera_outlined
+                      : Icons.chevron_right_rounded,
+                  size: 18,
+                  color: hasPhoto
+                      ? StreetEyeColors.primaryBlue
+                      : StreetEyeColors.inkSecondary,
+                ),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  HazardDetailSheet.show(
+                    context,
+                    cluster: HazardCluster(
+                      id: h.id,
+                      center: h.location,
+                      hazards: [h],
+                    ),
+                  );
+                },
               );
             },
           ),

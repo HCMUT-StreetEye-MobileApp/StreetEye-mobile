@@ -6,6 +6,7 @@ import '../config/streeteye_env.dart';
 import '../models/p1_hazard_models.dart';
 import '../models/p1_landmark_models.dart';
 import '../models/p1_route_models.dart';
+import '../services/adapters/landmark_photo_enrichment_service.dart';
 import '../services/adapters/route_planner_service.dart';
 import '../services/adapters/snapshot_enrichment_adapter.dart';
 import '../services/adapters/streeteye_catalog_adapter.dart';
@@ -63,7 +64,8 @@ class NavigationController extends ChangeNotifier {
     required this.permissionController,
     required this.landmarkCardController,
     this.onWakelockToggle,
-  }) {
+    LandmarkPhotoEnrichmentService? photoEnricher,
+  }) : _photoEnricher = photoEnricher ?? LandmarkPhotoEnrichmentService() {
     offlineRoutes.addListener(_onOfflineRouteChanged);
     _wireLocationCallbacks();
   }
@@ -80,6 +82,7 @@ class NavigationController extends ChangeNotifier {
   final LocationPermissionController permissionController;
   final LandmarkCardController landmarkCardController;
   final Future<void> Function(bool enabled)? onWakelockToggle;
+  final LandmarkPhotoEnrichmentService _photoEnricher;
 
   P1NavigationPhase _phase = P1NavigationPhase.explore;
   bool _disposed = false;
@@ -89,6 +92,9 @@ class NavigationController extends ChangeNotifier {
   List<DestinationPlace> _searchResults = const [];
   bool _isSearching = false;
   String? _searchError;
+  Timer? _searchDebounce;
+  Completer<void>? _searchCompleter;
+  int _searchSeq = 0;
   List<EnrichedHazard> _viewportHazards = const [];
   bool _isLoadingViewport = false;
   String? _viewportError;
@@ -112,7 +118,18 @@ class NavigationController extends ChangeNotifier {
   final Map<String, EnrichedSnapshotData> _previewSnapshots = {};
   bool _isLoadingRoutes = false;
   bool _isLoadingPreviewSnapshot = false;
+  bool _isEnrichingLandmarkPhotos = false;
   String? _routeError;
+
+  bool get isEnrichingLandmarkPhotos => _isEnrichingLandmarkPhotos;
+
+  /// Looks up the enriched landmark cue for a given maneuver ID (if any).
+  EnrichedTurnCue? cueForManeuver(String maneuverId) {
+    for (final cue in activeTurnCues) {
+      if (cue.maneuverId == maneuverId) return cue;
+    }
+    return null;
+  }
 
   // Active Navigation state
   bool _isFollowingUser = true;
@@ -253,13 +270,13 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
+    unawaited(contributions.start());
     if (!kIsWeb) {
       try {
         await audioService.init();
       } on Object {
         // Ignore TTS/audio session init errors in non-mobile/test environments.
       }
-      unawaited(contributions.start());
       unawaited(offlineRoutes.restore());
     }
     await permissionController.checkStatus();
@@ -624,36 +641,63 @@ class NavigationController extends ChangeNotifier {
     }
   }
 
-  /// Validates and runs destination search.
-  Future<void> searchDestination(String rawQuery) async {
+  /// Validates and runs destination search with 350ms debounce and stale-result dropping.
+  Future<void> searchDestination(String rawQuery, {bool immediate = false}) {
     _searchQuery = rawQuery;
     _searchError = null;
+    final seq = ++_searchSeq;
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    final previous = _searchCompleter;
+    if (previous != null && !previous.isCompleted) {
+      previous.complete();
+    }
+    _searchCompleter = null;
+
     final trimmed = rawQuery.trim();
     if (trimmed.isEmpty) {
       _searchResults = routePlanner.pilotPresets;
       _isSearching = false;
       _notify();
-      return;
+      return Future.value();
     }
     if (trimmed.length < 2) {
       _searchResults = const [];
       _searchError = 'Nhập ít nhất 2 ký tự để tìm điểm đến.';
       _isSearching = false;
       _notify();
-      return;
+      return Future.value();
     }
 
     _isSearching = true;
     _notify();
+
+    if (immediate) {
+      return _executeSearch(trimmed, seq);
+    }
+
+    final completer = Completer<void>();
+    _searchCompleter = completer;
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+      _searchDebounce = null;
+      _executeSearch(trimmed, seq).whenComplete(() {
+        if (!completer.isCompleted) completer.complete();
+        if (identical(_searchCompleter, completer)) _searchCompleter = null;
+      });
+    });
+    return completer.future;
+  }
+
+  Future<void> _executeSearch(String trimmed, int seq) async {
     try {
       final matches = await routePlanner.searchDestinations(trimmed);
-      if (_disposed) return;
+      if (_disposed || seq != _searchSeq) return;
       _searchResults = matches;
     } on Object {
-      if (_disposed) return;
+      if (_disposed || seq != _searchSeq) return;
       _searchError = 'Lỗi kết nối khi tìm địa điểm. Hãy chọn tuyến mẫu bên dưới.';
     } finally {
-      if (!_disposed) {
+      if (!_disposed && seq == _searchSeq) {
         _isSearching = false;
         _notify();
       }
@@ -766,18 +810,86 @@ class NavigationController extends ChangeNotifier {
       _isLoadingPreviewSnapshot = false;
       _notify();
     }
+
+    if (!env.useMockData && routes.isNotEmpty) {
+      _enrichedRouteIds.clear();
+      unawaited(_enrichRouteLandmarkPhotos(routes.first));
+    }
+  }
+
+  final Set<String> _enrichedRouteIds = {};
+
+  Future<void> _enrichRouteLandmarkPhotos(PlannedRouteOption route) async {
+    if (_enrichedRouteIds.contains(route.id)) return;
+    _enrichedRouteIds.add(route.id);
+
+    final baseSnapshot = _previewSnapshots[route.id] ??
+        EnrichedSnapshotData(
+          hazards: const [],
+          turnCues: [
+            for (final m in route.maneuvers)
+              EnrichedTurnCue(
+                maneuverId: m.maneuverId,
+                landmarkNameVi: m.roadName ?? m.direction.labelVi,
+                instructionVi: m.instructionVi,
+                location: m.location,
+                approachBearing: m.approachBearing ?? 0,
+                exitBearing: m.exitBearing,
+                roadName: m.roadName,
+              ),
+          ],
+          cueFallbackReasons: const {},
+          warnings: const [],
+        );
+
+    void mergeCues(List<EnrichedTurnCue> cues) {
+      if (_disposed) return;
+      final current = _previewSnapshots[route.id] ?? baseSnapshot;
+      _previewSnapshots[route.id] = EnrichedSnapshotData(
+        hazards: current.hazards,
+        turnCues: cues,
+        cueFallbackReasons: current.cueFallbackReasons,
+        warnings: current.warnings,
+        skippedMalformedHazards: current.skippedMalformedHazards,
+        skippedMalformedCues: current.skippedMalformedCues,
+      );
+      _notify();
+    }
+
+    _isEnrichingLandmarkPhotos = true;
+    _notify();
+    try {
+      final enrichedCues = await _photoEnricher.enrichRouteCues(
+        route: route,
+        existingCues: baseSnapshot.turnCues,
+        isOffline: isEffectivelyOffline,
+        onBatchUpdate: mergeCues,
+      );
+      mergeCues(enrichedCues);
+    } finally {
+      if (!_disposed) {
+        _isEnrichingLandmarkPhotos = false;
+        _notify();
+      }
+    }
   }
 
   void selectRouteOption(int index) {
     if (index < 0 || index >= _routeOptions.length) return;
     _selectedRouteIndex = index;
     _notify();
+    if (!env.useMockData) {
+      unawaited(_enrichRouteLandmarkPhotos(_routeOptions[index]));
+    }
   }
 
   void swapToAlternativeRoute() {
     if (_routeOptions.length < 2) return;
     _selectedRouteIndex = _selectedRouteIndex == 0 ? 1 : 0;
     _notify();
+    if (!env.useMockData) {
+      unawaited(_enrichRouteLandmarkPhotos(_routeOptions[_selectedRouteIndex]));
+    }
   }
 
   void setAudioEnabled(bool enabled) {
@@ -865,11 +977,26 @@ class NavigationController extends ChangeNotifier {
       dataMode: env.dataMode,
     );
     if (_disposed || routes.isEmpty) return;
+    final firstRoute = routes.first;
     _routeOptions = routes;
     _selectedRouteIndex = 0;
     _currentManeuverIndex = 0;
-    _remainingDistanceMeters = routes.first.distanceMeters;
-    _remainingDurationSeconds = routes.first.durationSeconds;
+    _approachingHazard = null;
+    _recentlyPassedHazard = null;
+    landmarkCardController.reset();
+    _remainingDistanceMeters = firstRoute.distanceMeters;
+    _remainingDurationSeconds = firstRoute.durationSeconds;
+    _distanceToNextManeuverMeters = firstRoute.maneuvers.isNotEmpty
+        ? GeofenceEngine.haversineMeters(
+            _userLocation.latitude,
+            _userLocation.longitude,
+            firstRoute.maneuvers.first.location.latitude,
+            firstRoute.maneuvers.first.location.longitude,
+          )
+        : firstRoute.distanceMeters;
+    if (!kIsWeb && !env.useMockData && !_isSimulatedOffline && firstRoute.distanceMeters <= 50000) {
+      unawaited(offlineRoutes.startRoute(firstRoute.toRouteRequest()));
+    }
     _notify();
     await _loadPreviewSnapshots(routes);
   }
@@ -1025,14 +1152,37 @@ class NavigationController extends ChangeNotifier {
     _notify();
   }
 
-  /// Drops sample verified & unverified hazard pins along the active route for QA inspection.
+  /// Drops sample verified & unverified hazard pins along the active route for QA inspection,
+  /// complete with bundled HCMC reference hazard photos.
   void devInjectSampleHazardsOnRoute() {
     if (!env.devSimulationEnabled) return;
-    final geom = selectedRoute?.geometry;
+    final route = selectedRoute;
+    final geom = route?.geometry;
     if (geom != null && geom.length >= 3) {
       final p1 = geom[(geom.length * 0.25).floor()];
       final p2 = geom[(geom.length * 0.55).floor()];
       final p3 = geom[(geom.length * 0.80).floor()];
+      String roadNear(GeoPoint pt, String fallback) {
+        final ms = route?.maneuvers ?? const <RouteManeuver>[];
+        RouteManeuver? best;
+        var bestDist = double.infinity;
+        for (final m in ms) {
+          if (m.roadName == null || m.roadName!.isEmpty) continue;
+          final d = GeofenceEngine.haversineMeters(
+            pt.latitude,
+            pt.longitude,
+            m.location.latitude,
+            m.location.longitude,
+          );
+          if (d < bestDist) {
+            bestDist = d;
+            best = m;
+          }
+        }
+        return best != null ? 'Gần ${best.roadName}' : fallback;
+      }
+
+      final destLabel = selectedDestination?.name;
       _devSimulatedHazards = [
         EnrichedHazard(
           id: 'qa-pothole-1',
@@ -1041,8 +1191,19 @@ class NavigationController extends ChangeNotifier {
           location: p1,
           alertEligible: true,
           status: 'active',
-          roadRef: selectedRoute?.summaryNote ?? 'Trên tuyến',
+          roadRef: roadNear(
+            p1,
+            route?.summaryNote ?? 'Trên tuyến',
+          ),
           confidenceScore: 86,
+          photos: const [
+            HazardEvidencePhoto(
+              reportId: 'qa-pothole-1',
+              photoNo: 1,
+              url: 'asset://assets/images/hazard_pothole_hcmc.png',
+              caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+            ),
+          ],
         ),
         EnrichedHazard(
           id: 'qa-roadwork-1',
@@ -1052,7 +1213,15 @@ class NavigationController extends ChangeNotifier {
           alertEligible: true,
           status: 'pending',
           warningLabel: 'unverified',
-          roadRef: 'Đoạn giữa tuyến',
+          roadRef: roadNear(p2, 'Đoạn giữa tuyến'),
+          photos: const [
+            HazardEvidencePhoto(
+              reportId: 'qa-roadwork-1',
+              photoNo: 1,
+              url: 'asset://assets/images/hazard_roadwork_hcmc.png',
+              caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+            ),
+          ],
         ),
         EnrichedHazard(
           id: 'qa-flood-1',
@@ -1061,8 +1230,19 @@ class NavigationController extends ChangeNotifier {
           location: p3,
           alertEligible: true,
           status: 'active',
-          roadRef: 'Gần điểm đến',
+          roadRef: roadNear(
+            p3,
+            destLabel != null ? 'Trên tuyến đến $destLabel' : 'Gần điểm đến',
+          ),
           confidenceScore: 79,
+          photos: const [
+            HazardEvidencePhoto(
+              reportId: 'qa-flood-1',
+              photoNo: 1,
+              url: 'asset://assets/images/hazard_flood_hcmc.png',
+              caption: 'Ảnh minh họa hiện trường · mẫu kiểm thử',
+            ),
+          ],
         ),
       ];
     } else {
@@ -1130,8 +1310,27 @@ class NavigationController extends ChangeNotifier {
     _notify();
   }
 
+  void clearRecentlyPassedHazard() {
+    if (_recentlyPassedHazard == null) return;
+    _recentlyPassedHazard = null;
+    _notify();
+  }
+
+  void devSimulatePassedHazardForVerification() {
+    if (!env.devSimulationEnabled) return;
+    _recentlyPassedHazard = HazardPoint(
+      id: 'qa-verify-${DateTime.now().millisecondsSinceEpoch}',
+      type: 'pothole',
+      severity: 'high',
+      lat: _userLocation.latitude,
+      lng: _userLocation.longitude,
+      alertEligible: true,
+    );
+    _notify();
+  }
+
   Future<void> devSimulateBumpForPostRide() async {
-    if (!env.devSimulationEnabled || kIsWeb) return;
+    if (!env.devSimulationEnabled) return;
     await contributions.recordBump(BumpCandidate(
       id: newEventId(),
       observedAt: DateTime.now().toUtc(),
@@ -1151,11 +1350,16 @@ class NavigationController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _searchDebounce?.cancel();
+    if (_searchCompleter != null && !_searchCompleter!.isCompleted) {
+      _searchCompleter!.complete();
+    }
     offlineRoutes.removeListener(_onOfflineRouteChanged);
     unawaited(_webPositionSub?.cancel());
     unawaited(_setWakelock(false));
     routePlanner.close();
     catalogAdapter.close();
+    _photoEnricher.close();
     super.dispose();
   }
 }
