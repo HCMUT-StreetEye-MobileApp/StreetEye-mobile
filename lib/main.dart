@@ -2,8 +2,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'components/report/report_hooks.dart';
 import 'config/streeteye_env.dart';
 import 'screens/app_shell_screen.dart';
+import 'screens/location_access_screen.dart';
 import 'services/adapters/p2_hooks.dart';
 import 'services/adapters/route_planner_service.dart';
 import 'services/adapters/streeteye_catalog_adapter.dart';
@@ -33,11 +35,15 @@ class StreetEyeApp extends StatefulWidget {
   const StreetEyeApp({
     super.key,
     this.env,
-    this.p2Hooks = const P2IntegrationHooks(),
+    this.reportHooks,
   });
 
   final StreetEyeEnv? env;
-  final P2IntegrationHooks p2Hooks;
+
+  /// Quick report, post-pass verification and post-ride review. Null uses
+  /// [buildReportHooks]; pass `const P2IntegrationHooks()` to fall back to the
+  /// starter widgets.
+  final P2IntegrationHooks? reportHooks;
 
   @override
   State<StreetEyeApp> createState() => _StreetEyeAppState();
@@ -54,6 +60,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
   late final LocationPermissionController _permissionController;
   late final LandmarkCardController _landmarkCardController;
   late final NavigationController _navigationController;
+  late final P2IntegrationHooks _reportHooks;
 
   @override
   void initState() {
@@ -112,6 +119,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       landmarkCardController: _landmarkCardController,
       onWakelockToggle: (enabled) => WakelockPlus.toggle(enable: enabled),
     );
+    _reportHooks = widget.reportHooks ?? buildReportHooks(_navigationController);
 
     unawaited(_navigationController.initialize());
   }
@@ -136,9 +144,13 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       title: 'StreetEye',
       debugShowCheckedModeBanner: false,
       theme: StreetEyeTheme.light(),
-      home: StreetEyeAppShell(
-        controller: _navigationController,
-        p2Hooks: widget.p2Hooks,
+      home: LocationGate(
+        permissions: _permissionController,
+        onGranted: () => unawaited(_navigationController.locateCurrentPosition()),
+        child: StreetEyeAppShell(
+          controller: _navigationController,
+          p2Hooks: _reportHooks,
+        ),
       ),
     );
   }
