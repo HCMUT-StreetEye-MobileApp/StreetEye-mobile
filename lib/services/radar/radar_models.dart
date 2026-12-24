@@ -7,6 +7,7 @@ class HazardPoint {
   final double? directionBearing;
   final bool alertEligible;
   final String? warningLabel;
+  final DateTime? expiresAt;
 
   HazardPoint({
     required this.id,
@@ -17,6 +18,7 @@ class HazardPoint {
     this.directionBearing,
     required this.alertEligible,
     this.warningLabel,
+    this.expiresAt,
   });
 
   factory HazardPoint.fromJson(Map<String, dynamic> json) {
@@ -30,6 +32,7 @@ class HazardPoint {
       directionBearing: (json['direction_bearing'] as num?)?.toDouble(),
       alertEligible: json['alert_eligible'] == true,
       warningLabel: json['warning_label'],
+      expiresAt: DateTime.tryParse(json['expires_at'] ?? ''),
     );
   }
 }
