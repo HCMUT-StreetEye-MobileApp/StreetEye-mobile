@@ -14,7 +14,7 @@ import '../contributions/contribution.dart';
 import '../offline/local_db.dart';
 import '../offline/outbox_sync_service.dart' show bumpFromRow;
 import '../radar/gps_throttle_policy.dart';
-import 'bump_detector.dart';
+import 'bump_detector_p4.dart';
 
 /// gameInterval ~ 50 Hz: đủ bắt xung ổ gà, ít tốn pin hơn fastest.
 Stream<(double, double, double)> _accelerometer() =>

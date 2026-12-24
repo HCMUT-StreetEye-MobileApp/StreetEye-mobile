@@ -1,215 +1,227 @@
-// P4 – Thuật toán phát hiện cú xóc (TASK-09). Không phụ thuộc Flutter, nên test được dễ.
-//
-// Vì sao không đọc thẳng trục Z?
-//   Trục Z của điện thoại chỉ hướng thẳng đứng khi máy nằm ngửa. Trên giá đỡ xe máy, máy
-//   thường dựng đứng hoặc nghiêng, nên phương thẳng đứng lại là tổ hợp của x, y, z:
-//     1. Ước lượng vector trọng lực g bằng bộ lọc thông thấp (g thay đổi chậm).
-//     2. Chiếu gia tốc lên phương của g => gia tốc thẳng đứng, đã gồm 1g trọng lực.
-//   Như vậy thuật toán đúng với mọi tư thế đặt máy, và phanh gấp không bị tính là xóc.
-//
-// Điều kiện ghi nhận (US05/F5): xung thẳng đứng > 2.5g, xe chạy > 15 km/h, máy gắn chắc
-// trên giá, và GPS còn mới để biết tốc độ và vị trí.
-//   Ngưỡng 2.5g chỉ là giá trị khởi đầu, phải hiệu chỉnh bằng dữ liệu chạy thử thực tế.
 import 'dart:math' as math;
 
-class AccelSample {
-  final double x, y, z; // m/s^2, đã gồm trọng lực (accelerometerEvents của sensors_plus)
-  final DateTime time;
-  AccelSample(this.x, this.y, this.z, this.time);
-}
+const standardGravity = 9.80665;
 
-/// Tọa độ GPS, đóng dấu thời gian bằng đồng hồ điện thoại lúc nhận được.
+/// A GPS fix, stamped with the phone time at which it arrived.
 class GpsFix {
-  final double lat, lng;
-  final double accuracyM;
-  final double speedKmh;
-  final double? heading; // null nếu máy không đo được hướng
-  final DateTime at;
   const GpsFix({
-    required this.lat,
-    required this.lng,
+    required this.latitude,
+    required this.longitude,
     required this.accuracyM,
-    required this.speedKmh,
-    required this.heading,
+    required this.speedMps,
+    required this.headingDeg,
     required this.at,
   });
+
+  final double latitude;
+  final double longitude;
+  final double accuracyM;
+  final double speedMps;
+
+  /// Null when the phone did not report a heading.
+  final double? headingDeg;
+  final DateTime at;
+
+  double get speedKmh => speedMps * 3.6;
 }
 
+/// One strong bump: where and when it started, and how hard it was.
 class BumpEvent {
-  final double peakG; // đỉnh gia tốc thẳng đứng, đã gồm 1g trọng lực
-  final DateTime time; // thời điểm xung đầu tiên
-  final GpsFix fix; // tọa độ gần nhất trước xung đầu tiên
-  const BumpEvent(this.peakG, this.time, this.fix);
+  const BumpEvent({required this.at, required this.fix, required this.peakG});
+
+  /// Time of the first spike.
+  final DateTime at;
+
+  /// Last GPS fix before the first spike.
+  final GpsFix fix;
+
+  /// Peak vertical acceleration in g, gravity included (1 g at rest).
+  final double peakG;
 }
 
-/// Vì sao một xung vượt ngưỡng không được ghi nhận (hiển thị khi hiệu chỉnh).
+/// Why a spike over the threshold was not recorded.
 enum BumpIgnoreReason {
-  noGps, // không có tọa độ mới, không biết tốc độ và vị trí
-  slow, // chưa vượt 15 km/h: có thể đang dắt xe hoặc cầm máy
-  notMounted, // máy đang xoay, ví dụ cầm trên tay
+  /// No GPS fix in the last few seconds, so speed and position are unknown.
+  noGps,
+
+  /// Not faster than 15 km/h: the phone may be handled or the rider walking.
+  slow,
+
+  /// The phone is moving around, as in a hand or a loose mount.
+  notMounted,
 }
 
-class BumpDetectorConfig {
-  final double thresholdG; // ngưỡng gia tốc thẳng đứng, gồm trọng lực
-  final double minSpeedKmh; // chỉ phát hiện khi xe chạy nhanh hơn mức này
-  final Duration maxFixAge; // tọa độ cũ hơn mức này thì không tin
-  final Duration refractory; // gộp các xung gần nhau (bánh trước, bánh sau)
-  final Duration cooldown; // nghỉ sau mỗi sự kiện để đường xấu không sinh hàng chục cú xóc
-  final double gravityTimeConstant; // giây, hằng số thời gian của bộ lọc trọng lực
-  final Duration mountedWindow; // máy phải giữ nguyên tư thế trong khoảng này
-  final double maxTiltDeg; // góc xoay tối đa trong mountedWindow
-  final Duration maxSampleGap; // cảm biến ngắt lâu hơn mức này thì học lại trọng lực
-
-  const BumpDetectorConfig({
-    this.thresholdG = 2.5,
-    this.minSpeedKmh = 15,
-    this.maxFixAge = const Duration(seconds: 3),
-    this.refractory = const Duration(milliseconds: 1500),
-    this.cooldown = const Duration(seconds: 2),
-    this.gravityTimeConstant = 1,
-    this.mountedWindow = const Duration(seconds: 3),
-    this.maxTiltDeg = 25,
-    this.maxSampleGap = const Duration(seconds: 1),
-  });
-}
-
+/// Finds strong road bumps in accelerometer samples (US05 / F5).
+///
+/// Wiki rule: a vertical spike over 2.5 g while faster than 15 km/h with the
+/// phone held still in its mount. "Vertical" means along gravity, estimated
+/// with a low-pass filter, not the phone's Z axis: on an upright handlebar
+/// mount the Z axis points at the rider and would mostly measure braking.
+///
+/// The thresholds are a first guess and need tuning on a real motorbike.
 class BumpDetector {
-  BumpDetector({this.config = const BumpDetectorConfig()});
+  static const thresholdG = 2.5;
+  static const minSpeedKmh = 15.0;
+  static const maxFixAge = Duration(seconds: 3);
 
-  static const double g0 = 9.80665;
+  /// Spikes closer together than this belong to one bump (front then rear wheel).
+  static const quietToClose = Duration(seconds: 1);
+
+  /// After a bump, spikes are ignored for this long so rough road gives a few
+  /// candidates rather than dozens.
+  static const cooldown = Duration(seconds: 2);
+
+  static const gravityTimeConstant = 1.0; // seconds
+  static const mountedWindow = Duration(seconds: 3);
+  static const maxTiltDeg = 25.0;
+
+  /// A gap longer than this means the sensor stream paused, so the gravity
+  /// estimate is stale and is rebuilt.
+  static const maxSampleGap = Duration(seconds: 1);
+
   static const _historyStep = Duration(milliseconds: 250);
-  final BumpDetectorConfig config;
+  static final _minCosTilt = math.cos(maxTiltDeg * math.pi / 180);
 
+  GpsFix? _fix;
+
+  // Gravity estimate in m/s², phone axes.
   double _gx = 0, _gy = 0, _gz = 0;
-  DateTime? _firstAt, _lastAt;
-  // Hướng trọng lực (vector đơn vị) trong mountedWindow vừa qua.
+  DateTime? _firstSampleAt;
+  DateTime? _lastSampleAt;
   final _history = <(DateTime, double, double, double)>[];
 
-  // Sự kiện đang mở: lấy đỉnh lớn nhất trong cửa sổ refractory rồi mới phát ra.
-  // _openFix null nghĩa là xung bị bỏ qua, vẫn mở để không đếm trùng.
+  bool _open = false;
   DateTime? _openAt;
   GpsFix? _openFix;
-  double _openPeak = 0;
+  BumpIgnoreReason? _openReason;
+  double _peak = 0;
+  DateTime? _lastSpikeAt;
   DateTime? _cooldownUntil;
 
-  double _lastVerticalG = 0;
-  double _maxVerticalG = 0;
+  int _detected = 0;
+  int _ignoredTotal = 0;
   final _ignored = {for (final r in BumpIgnoreReason.values) r: 0};
+  double _tripMaxG = 0;
 
-  /// Gia tốc thẳng đứng (g) của mẫu gần nhất; đứng yên là khoảng 1.
-  double get lastVerticalG => _lastVerticalG;
-
-  /// Đỉnh lớn nhất từ đầu chuyến, dùng để hiệu chỉnh ngưỡng.
-  double get maxVerticalG => _maxVerticalG;
+  int get detected => _detected;
+  int get ignoredTotal => _ignoredTotal;
   Map<BumpIgnoreReason, int> get ignored => Map.unmodifiable(_ignored);
 
-  /// Đưa vào một mẫu gia tốc và tọa độ gần nhất (null nếu chưa có).
-  /// Trả về BumpEvent khi một sự kiện kết thúc, ngược lại trả về null.
-  BumpEvent? add(AccelSample s, GpsFix? fix) {
-    final last = _lastAt;
-    if (last == null || s.time.isBefore(last) || s.time.difference(last) > config.maxSampleGap) {
-      final closed = _close(s.time);
-      _restartGravity(s);
+  /// Strongest vertical acceleration seen since [reset], for tuning the threshold.
+  double get tripMaxG => _tripMaxG;
+
+  void addFix(GpsFix fix) => _fix = fix;
+
+  /// Feeds one accelerometer sample in m/s² (gravity included). Returns a bump
+  /// once it is over, which is about a second after its last spike.
+  BumpEvent? addSample(double x, double y, double z, DateTime at) {
+    final last = _lastSampleAt;
+    if (last == null || at.difference(last) > maxSampleGap || at.isBefore(last)) {
+      final closed = _open ? _close(at) : null;
+      _restartGravity(x, y, z, at);
       return closed;
     }
-    final dt = s.time.difference(last).inMicroseconds / 1e6;
-    _lastAt = s.time;
+    final dt = at.difference(last).inMicroseconds / 1e6;
+    _lastSampleAt = at;
 
-    BumpEvent? emitted;
-    if (_openAt != null && s.time.difference(_openAt!) > config.refractory) {
-      emitted = _close(s.time);
-    }
+    BumpEvent? closed;
+    if (_open && at.difference(_lastSpikeAt!) >= quietToClose) closed = _close(at);
 
-    // Đo trước khi cập nhật trọng lực, để chính cú xóc không làm lệch phép đo.
-    final gNorm = _norm(_gx, _gy, _gz);
-    final verticalG =
-        gNorm < 1e-6 ? 0.0 : ((s.x * _gx + s.y * _gy + s.z * _gz) / gNorm).abs() / g0;
-    _lastVerticalG = verticalG;
-    _maxVerticalG = math.max(_maxVerticalG, verticalG);
-    if (verticalG > config.thresholdG) _spike(verticalG, s.time, fix);
-
-    // Hệ số lọc tính theo dt vì mỗi máy lấy mẫu ở tần số khác nhau.
-    final k = dt / (config.gravityTimeConstant + dt);
-    _gx += k * (s.x - _gx);
-    _gy += k * (s.y - _gy);
-    _gz += k * (s.z - _gz);
-    _remember(s.time);
-    return emitted;
-  }
-
-  /// Máy có giữ nguyên tư thế trong vài giây qua không.
-  bool get isMounted {
-    final first = _firstAt, last = _lastAt;
-    if (first == null || last == null || last.difference(first) < config.mountedWindow) {
-      return false;
-    }
     final g = _norm(_gx, _gy, _gz);
-    if (g < 0.7 * g0 || g > 1.3 * g0) return false;
-    final minCos = math.cos(config.maxTiltDeg * math.pi / 180);
-    return _history.every((h) => (h.$2 * _gx + h.$3 * _gy + h.$4 * _gz) / g >= minCos);
+    final vertical = g == 0 ? 0.0 : (x * _gx + y * _gy + z * _gz) / g / standardGravity;
+    final magnitude = vertical.abs();
+    if (magnitude > _tripMaxG) _tripMaxG = magnitude;
+    if (magnitude >= thresholdG) _spike(magnitude, at);
+
+    final alpha = dt / (gravityTimeConstant + dt);
+    _gx += alpha * (x - _gx);
+    _gy += alpha * (y - _gy);
+    _gz += alpha * (z - _gz);
+    _remember(at);
+    return closed;
   }
 
-  /// Gọi khi kết thúc chuyến để lấy sự kiện còn đang mở (nếu có).
-  BumpEvent? flush() => _close(_lastAt);
+  /// Ends a bump still in progress, e.g. when the trip ends.
+  BumpEvent? flush(DateTime at) => _open ? _close(at) : null;
+
+  /// True when the phone has kept the same orientation for the last few seconds.
+  bool get mounted {
+    final first = _firstSampleAt, last = _lastSampleAt;
+    if (first == null || last == null || last.difference(first) < mountedWindow) return false;
+    final g = _norm(_gx, _gy, _gz);
+    if (g < 0.7 * standardGravity || g > 1.3 * standardGravity) return false;
+    for (final (_, hx, hy, hz) in _history) {
+      if ((hx * _gx + hy * _gy + hz * _gz) / g < _minCosTilt) return false;
+    }
+    return true;
+  }
 
   void reset() {
-    _firstAt = _lastAt = null;
+    _fix = null;
+    _firstSampleAt = null;
+    _lastSampleAt = null;
     _history.clear();
-    _openAt = null;
-    _openFix = null;
+    _open = false;
     _cooldownUntil = null;
-    _lastVerticalG = 0;
-    _maxVerticalG = 0;
+    _detected = 0;
+    _ignoredTotal = 0;
     _ignored.updateAll((_, _) => 0);
+    _tripMaxG = 0;
   }
 
-  void _spike(double verticalG, DateTime at, GpsFix? fix) {
-    if (_openAt != null) {
-      // Giữ thời điểm bắt đầu để cửa sổ không bị kéo dài mãi.
-      _openPeak = math.max(_openPeak, verticalG);
+  void _spike(double magnitude, DateTime at) {
+    if (_open) {
+      _peak = math.max(_peak, magnitude);
+      _lastSpikeAt = at;
       return;
     }
-    final until = _cooldownUntil;
-    if (until != null && at.isBefore(until)) return;
-
-    final reason = _gate(at, fix);
-    if (reason != null) _ignored[reason] = _ignored[reason]! + 1;
+    final cooldownUntil = _cooldownUntil;
+    if (cooldownUntil != null && at.isBefore(cooldownUntil)) return;
+    _open = true;
     _openAt = at;
-    _openFix = reason == null ? fix : null;
-    _openPeak = verticalG;
+    _openFix = _fix;
+    _openReason = _gate(at);
+    _peak = magnitude;
+    _lastSpikeAt = at;
   }
 
-  BumpIgnoreReason? _gate(DateTime at, GpsFix? fix) {
-    if (fix == null || at.difference(fix.at) > config.maxFixAge) return BumpIgnoreReason.noGps;
-    if (fix.speedKmh <= config.minSpeedKmh) return BumpIgnoreReason.slow;
-    if (!isMounted) return BumpIgnoreReason.notMounted;
+  BumpIgnoreReason? _gate(DateTime at) {
+    final fix = _fix;
+    if (fix == null || at.difference(fix.at) > maxFixAge) return BumpIgnoreReason.noGps;
+    if (fix.speedKmh <= minSpeedKmh) return BumpIgnoreReason.slow;
+    if (!mounted) return BumpIgnoreReason.notMounted;
     return null;
   }
 
-  BumpEvent? _close(DateTime? at) {
-    final openAt = _openAt, fix = _openFix;
-    _openAt = null;
-    _openFix = null;
-    if (openAt == null || fix == null) return null;
-    _cooldownUntil = at?.add(config.cooldown);
-    return BumpEvent(_openPeak, openAt, fix);
+  BumpEvent? _close(DateTime at) {
+    _open = false;
+    _cooldownUntil = at.add(cooldown);
+    final reason = _openReason;
+    if (reason != null) {
+      _ignored[reason] = _ignored[reason]! + 1;
+      _ignoredTotal++;
+      return null;
+    }
+    _detected++;
+    return BumpEvent(at: _openAt!, fix: _openFix!, peakG: _peak);
   }
 
-  void _restartGravity(AccelSample s) {
-    _gx = s.x;
-    _gy = s.y;
-    _gz = s.z;
-    _firstAt = _lastAt = s.time;
+  void _restartGravity(double x, double y, double z, DateTime at) {
+    _gx = x;
+    _gy = y;
+    _gz = z;
+    _firstSampleAt = at;
+    _lastSampleAt = at;
     _history.clear();
-    _remember(s.time);
+    _remember(at);
   }
 
   void _remember(DateTime at) {
     if (_history.isNotEmpty && at.difference(_history.last.$1) < _historyStep) return;
     final g = _norm(_gx, _gy, _gz);
-    if (g < 1e-6) return;
+    if (g == 0) return;
     _history.add((at, _gx / g, _gy / g, _gz / g));
-    final oldest = at.subtract(config.mountedWindow);
+    final oldest = at.subtract(mountedWindow);
     _history.removeWhere((h) => h.$1.isBefore(oldest));
   }
 

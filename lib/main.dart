@@ -1,162 +1,144 @@
-import 'package:flutter/material.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'services/radar/radar_models.dart';
-import 'services/radar/geofence_engine.dart';
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'config/streeteye_env.dart';
+import 'screens/app_shell_screen.dart';
+import 'services/adapters/p2_hooks.dart';
+import 'services/adapters/route_planner_service.dart';
+import 'services/adapters/streeteye_catalog_adapter.dart';
+import 'services/adapters/supabase_anon_session_provider.dart';
+import 'services/adapters/web_contribution_store.dart';
+import 'services/auth/api_session.dart';
+import 'services/contributions/contribution_repository.dart';
+import 'services/contributions/contribution_store.dart';
+import 'services/offline/offline_route_repository.dart';
+import 'services/offline/route_cache_store.dart';
+import 'services/offline/streeteye_api.dart';
 import 'services/radar/audio_radar_service.dart';
+import 'services/radar/geofence_engine.dart';
 import 'services/radar/location_service.dart';
+import 'services/sensors/bump_recorder.dart';
+import 'state/landmark_card_controller.dart';
+import 'state/location_permission_controller.dart';
+import 'state/navigation_controller.dart';
+import 'theme/streeteye_theme.dart';
 
-void main() => runApp(const MaterialApp(home: RadarDebugScreen()));
-
-class RadarDebugScreen extends StatefulWidget {
-  const RadarDebugScreen({super.key});
-  @override
-  State<RadarDebugScreen> createState() => _RadarDebugScreenState();
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const StreetEyeApp());
 }
 
-class _RadarDebugScreenState extends State<RadarDebugScreen> {
-  final _engine = GeofenceEngine();
-  final _audio = AudioRadarService();
-  final _location = LocationService();
+class StreetEyeApp extends StatefulWidget {
+  const StreetEyeApp({
+    super.key,
+    this.env,
+    this.p2Hooks = const P2IntegrationHooks(),
+  });
 
-  bool _running = false;
-  bool _autoThrottle = true;
-  bool _gpsWeak = false;
-  String _status = 'Idle';
-  final List<String> _logs = [];
+  final StreetEyeEnv? env;
+  final P2IntegrationHooks p2Hooks;
 
-  // Sample hazard & turn from demo.json (dhqg)
-  final _demoHazards = [
-    HazardPoint(
-      id: 'h1',
-      type: 'pothole',
-      severity: 'low',
-      lat: 10.880,
-      lng: 106.799,
-      alertEligible: true,
-    ),
-  ];
+  @override
+  State<StreetEyeApp> createState() => _StreetEyeAppState();
+}
 
-  final _demoTurns = [
-    TurnCuePoint(
-      maneuverId: 'turn-1',
-      landmarkNameVi: 'Mốc minh họa dhqg',
-      instructionVi: 'Rẽ trái tại mốc minh họa',
-      lat: 10.880,
-      lng: 106.800,
-      approachBearing: 90,
-      bearingToleranceDeg: 30,
-    ),
-  ];
+class _StreetEyeAppState extends State<StreetEyeApp> {
+  late final StreetEyeEnv _env;
+  late final OfflineRouteRepository _offlineRoutes;
+  late final ContributionRepository _contributions;
+  SupabaseAnonSessionProvider? _supabaseSessions;
+  late final BumpRecorder _bumpRecorder;
+  late final LocationService _locationService;
+  late final AudioRadarService _audioService;
+  late final LocationPermissionController _permissionController;
+  late final LandmarkCardController _landmarkCardController;
+  late final NavigationController _navigationController;
 
   @override
   void initState() {
     super.initState();
-    _audio.init();
-    _location.onModeChanged = (mode) => _log('GPS mode: ${mode.name}');
-    _location.onGpsWeakState = (weak) {
-      setState(() => _gpsWeak = weak);
-      if (weak) _log('GPS signal weak');
-    };
-    _location.onPosition = (pos) {
-      setState(() {
-        _status =
-            'Lat: ${pos.latitude.toStringAsFixed(5)}, Lng: ${pos.longitude.toStringAsFixed(5)}\n'
-            'Heading: ${pos.heading.toStringAsFixed(1)}° | Speed: ${(pos.speed * 3.6).toStringAsFixed(1)} km/h | Acc: ${pos.accuracy.toStringAsFixed(1)}m';
-      });
+    _env = widget.env ?? StreetEyeEnv.fromEnvironment();
 
-      final alerts = _engine.evaluate(
-        userLat: pos.latitude,
-        userLng: pos.longitude,
-        userHeading: pos.heading,
-        hazards: _demoHazards,
-        turnCues: _demoTurns,
-        onApproachingTurn: (cue) {
-          _log('APPROACHING TURN: ${cue.landmarkNameVi}');
-          _audio.enqueue(cue.instructionVi);
-        },
-        onPassedTurn: (id) => _log('PASSED TURN: $id'),
-      );
+    final apiForRoutes = StreetEyeApi(baseUrl: _env.apiBaseUrl);
+    final apiForContributions = StreetEyeApi(baseUrl: _env.apiBaseUrl);
 
-      for (final h in alerts) {
-        _log('ALERT HAZARD: ${h.type} (${h.id})');
-        _audio.speakHazard(h);
-      }
-    };
-  }
+    _offlineRoutes = OfflineRouteRepository(
+      api: apiForRoutes,
+      store: RouteCacheStore(),
+    );
+    final SessionProvider sessionProvider =
+        FixedTokenSessionProvider.fromJwt(_env.devAccessToken) ??
+            (_env.hasSupabaseAnonConfig
+                ? (_supabaseSessions = SupabaseAnonSessionProvider(
+                    supabaseUrl: _env.supabaseUrl,
+                    anonKey: _env.supabaseAnonKey,
+                  ))
+                : const NoSessionProvider());
 
-  void _log(String msg) {
-    setState(() => _logs.insert(0, '${DateTime.now().toIso8601String().substring(11, 19)} - $msg'));
-  }
+    _contributions = ContributionRepository(
+      api: apiForContributions,
+      store: kIsWeb ? InMemoryContributionStore() : ContributionStore(),
+      sessions: sessionProvider,
+      dataMode: _env.dataMode,
+    );
+    _bumpRecorder = BumpRecorder(onBump: _contributions.recordBump);
+    _locationService = LocationService();
+    _audioService = AudioRadarService();
+    _permissionController = LocationPermissionController();
+    _landmarkCardController = LandmarkCardController();
 
-  Future<void> _requestPermissions() async {
-    await Permission.locationWhenInUse.request();
-    await Permission.locationAlways.request();
-    await Permission.notification.request();
-    _log('Permissions requested');
-  }
+    // Switch between Mock Repository and live P5 API via STREETEYE_USE_MOCK_DATA.
+    final StreetEyeCatalogAdapter catalogAdapter = _env.useMockData
+        ? MockStreetEyeCatalogAdapter()
+        : LiveStreetEyeCatalogAdapter(baseUrl: _env.apiBaseUrl);
 
-  Future<void> _toggleTracking() async {
-    if (_running) {
-      await _location.stop();
-      setState(() => _running = false);
-      _log('Stopped GPS');
-    } else {
-      await _requestPermissions();
-      await _location.start();
-      setState(() => _running = true);
-      _log('Started GPS Foreground Service');
-    }
+    final RoutePlannerService routePlanner = OsrmRoutePlannerService(
+      osrmBaseUrl: _env.osrmBaseUrl,
+      useMockOnly: _env.useMockData,
+    );
+
+    _navigationController = NavigationController(
+      env: _env,
+      routePlanner: routePlanner,
+      catalogAdapter: catalogAdapter,
+      offlineRoutes: _offlineRoutes,
+      geofenceEngine: GeofenceEngine(),
+      locationService: _locationService,
+      audioService: _audioService,
+      bumpRecorder: _bumpRecorder,
+      contributions: _contributions,
+      permissionController: _permissionController,
+      landmarkCardController: _landmarkCardController,
+      onWakelockToggle: (enabled) => WakelockPlus.toggle(enable: enabled),
+    );
+
+    unawaited(_navigationController.initialize());
   }
 
   @override
   void dispose() {
-    _location.stop();
-    _audio.dispose();
+    _navigationController.dispose();
+    _landmarkCardController.dispose();
+    _permissionController.dispose();
+    _bumpRecorder.dispose();
+    _contributions.dispose();
+    _supabaseSessions?.close();
+    _offlineRoutes.dispose();
+    unawaited(_locationService.stop());
+    unawaited(_audioService.dispose());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('StreetEye P3 Debug')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(_status, style: const TextStyle(fontFamily: 'monospace')),
-            if (_gpsWeak)
-              const Text('WARNING: GPS WEAK', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 12),
-            ElevatedButton(
-              onPressed: _toggleTracking,
-              child: Text(_running ? 'Stop GPS Service' : 'Start GPS Service'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                _audio.speakHazard(_demoHazards.first);
-                _log('Manual TTS test triggered');
-              },
-              child: const Text('Test Vietnamese TTS (Play Music First!)'),
-            ),
-            SwitchListTile(
-              title: const Text('Auto GPS throttle when stopped (P4)'),
-              value: _autoThrottle,
-              onChanged: (val) {
-                setState(() => _autoThrottle = val);
-                _location.autoThrottle = val;
-                _log('Auto throttle: $val');
-              },
-            ),
-            const Divider(),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _logs.length,
-                itemBuilder: (_, i) => Text(_logs[i], style: const TextStyle(fontSize: 12)),
-              ),
-            ),
-          ],
-        ),
+    return MaterialApp(
+      title: 'StreetEye',
+      debugShowCheckedModeBanner: false,
+      theme: StreetEyeTheme.light(),
+      home: StreetEyeAppShell(
+        controller: _navigationController,
+        p2Hooks: widget.p2Hooks,
       ),
     );
   }

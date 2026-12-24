@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:streeteye_test/services/offline/local_db.dart';
-import 'package:streeteye_test/services/sensors/bump_detector.dart';
+import 'package:streeteye_test/services/sensors/bump_detector_p4.dart';
 import 'package:streeteye_test/services/sensors/trip_sensor_service.dart';
 import '../../helpers/temp_database.dart';
 

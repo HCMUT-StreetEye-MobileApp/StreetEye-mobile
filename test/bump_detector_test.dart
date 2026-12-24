@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:streeteye_test/services/sensors/bump_detector.dart';
+import 'package:streeteye_test/services/sensors/bump_detector_p4.dart';
 
 void main() {
   const g = 9.80665;

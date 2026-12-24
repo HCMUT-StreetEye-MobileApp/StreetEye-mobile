@@ -17,7 +17,7 @@ import 'services/offline/route_snapshot.dart';
 import 'services/offline/route_sync_service.dart';
 import 'services/offline/streeteye_api.dart';
 import 'services/radar/location_service.dart';
-import 'services/sensors/bump_detector.dart';
+import 'services/sensors/bump_detector_p4.dart';
 import 'services/sensors/trip_sensor_service.dart';
 
 void main() => runApp(const MaterialApp(home: P4DebugScreen()));
