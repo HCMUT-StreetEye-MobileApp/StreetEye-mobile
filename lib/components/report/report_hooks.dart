@@ -6,6 +6,7 @@ import '../../services/contributions/contribution.dart';
 import '../../services/radar/radar_models.dart';
 import '../../state/navigation_controller.dart';
 import '../../ui/widgets/app_toast.dart';
+import 'hazard_detail_panel.dart';
 import 'post_pass_verification_card.dart';
 import 'quick_report_controller.dart';
 import 'quick_report_sheet.dart';
@@ -18,6 +19,8 @@ import 'report_receipt.dart';
 ///   with a toast for sent / saved offline / rejected.
 /// - `postRideTabBuilder`: post-ride review to confirm or skip bumps and see
 ///   what was sent (TASK-09 UI).
+/// - `onHazardTap`: hazard detail panel with live stats, approved photos, and
+///   persistent vote status.
 P2IntegrationHooks buildReportHooks(NavigationController controller) {
   return P2IntegrationHooks(
     onQuickFlagPressed: (context, position, dataMode) =>
@@ -32,6 +35,14 @@ P2IntegrationHooks buildReportHooks(NavigationController controller) {
       );
     },
     postRideTabBuilder: (context, contributions) => PostRideReviewScreen(contributions: contributions),
+    onHazardTap: (context, hazard) => HazardDetailPanel.show(
+      context,
+      hazard: hazard,
+      contributions: controller.contributions,
+      dataMode: controller.env.dataMode,
+      userLocation: controller.userLocation,
+      currentPosition: controller.currentPosition,
+    ),
   );
 }
 

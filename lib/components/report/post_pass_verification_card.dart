@@ -41,6 +41,7 @@ class _PostPassVerificationCardState extends State<PostPassVerificationCard> {
   Timer? _closeTimer;
   late DateTime _deadline;
   double _progress = 1.0;
+  bool _voted = false;
 
   @override
   void initState() {
@@ -54,8 +55,16 @@ class _PostPassVerificationCardState extends State<PostPassVerificationCard> {
     if (oldWidget.hazard.id != widget.hazard.id) {
       _cancelTimers();
       _progress = 1.0;
+      _voted = false;
       _startTimer();
     }
+  }
+
+  void _submitVote(VerificationResult result) {
+    if (_voted) return;
+    _cancelTimers();
+    setState(() => _voted = true);
+    widget.onVote(result);
   }
 
   void _startTimer() {
@@ -145,10 +154,7 @@ class _PostPassVerificationCardState extends State<PostPassVerificationCard> {
                       label: 'Vẫn còn',
                       icon: showIcons ? AppIcons.alert : null,
                       variant: AppButtonVariant.danger,
-                      onPressed: () {
-                        _cancelTimers();
-                        widget.onVote(VerificationResult.stillPresent);
-                      },
+                      onPressed: _voted ? null : () => _submitVote(VerificationResult.stillPresent),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -157,10 +163,7 @@ class _PostPassVerificationCardState extends State<PostPassVerificationCard> {
                       label: 'Đã hết',
                       icon: showIcons ? AppIcons.check : null,
                       variant: AppButtonVariant.success,
-                      onPressed: () {
-                        _cancelTimers();
-                        widget.onVote(VerificationResult.cleared);
-                      },
+                      onPressed: _voted ? null : () => _submitVote(VerificationResult.cleared),
                     ),
                   ),
                 ],
