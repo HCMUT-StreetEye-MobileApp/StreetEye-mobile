@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:streeteye_test/components/report/quick_report_controller.dart';
@@ -205,6 +206,49 @@ void main() {
     await c.choose(HazardType.pothole);
     expect(c.phase, QuickReportPhase.cancelled);
     expect(repo.items, isEmpty);
+  });
+
+  test('A fix keeps its accuracy while GPS works and loses it once the signal is lost', () {
+    Position at(double speed) => Position(
+          latitude: 10.880,
+          longitude: 106.799,
+          timestamp: DateTime.utc(2026, 12, 25),
+          accuracy: 6,
+          altitude: 0,
+          altitudeAccuracy: 0,
+          heading: 90,
+          headingAccuracy: 5,
+          speed: speed,
+          speedAccuracy: 1,
+        );
+    double? accuracy(double speed, int seconds) =>
+        QuickReportFix.fromPosition(at(speed), age: Duration(seconds: seconds)).accuracyM;
+
+    expect(accuracy(8, 0), 6);
+    // One fix every 5 s while the bike stands still is still a working signal.
+    expect(accuracy(0, 6), 6);
+    // Lost: at least 30 km/h is assumed, or the last speed when it was higher.
+    expect(accuracy(0, 12), closeTo(106, 0.01));
+    expect(accuracy(15, 12), closeTo(186, 0.01));
+  });
+
+  test('Weak GPS signal never sends, even when the last fix looked accurate', () {
+    final repo = ContributionRepository(
+      api: StreetEyeApi(client: MockClient((_) async => http.Response('', 500))),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
+      sessions: _TestSession(),
+    );
+    addTearDown(repo.dispose);
+    QuickReportController open(QuickReportFix? fix) {
+      final c = QuickReportController(repository: repo, fix: fix, dataMode: 'demo', gpsSignalWeak: true);
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    expect(open(_fix(10.880, 106.799)).phase, QuickReportPhase.weakGps);
+    // Without any fix there is nothing to save, so the no-location state stays.
+    expect(open(null).phase, QuickReportPhase.choosing);
   });
 
   test('Weak GPS saves a local draft for post-ride review', () async {

@@ -19,7 +19,8 @@ class P2IntegrationHooks {
   });
 
   /// Invoked when the rider taps the bottom-right red "Báo" FAB during navigation.
-  final void Function(BuildContext context, Position? currentPosition, String dataMode)?
+  /// `latestFix` may be inaccurate; it is the newest position the device reported.
+  final void Function(BuildContext context, Position? latestFix, String dataMode)?
       onQuickFlagPressed;
 
   /// Optional slot above the bottom navigation bar for P2's 5-second "Vẫn còn / Đã hết" bar.
