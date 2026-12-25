@@ -5,14 +5,14 @@ import '../theme/app_text.dart';
 import 'app_icon.dart';
 import 'app_pill.dart';
 
-/// One trip in the Trips tab. [bumpsToReview] above zero marks the trip as
+/// One trip in the Trips tab. [itemsToReview] above zero marks the trip as
 /// needing review.
 class TripCard extends StatelessWidget {
   const TripCard({
     super.key,
     required this.title,
     required this.subtitle,
-    required this.bumpsToReview,
+    required this.itemsToReview,
     this.thumbnail,
     this.onTap,
   });
@@ -22,7 +22,9 @@ class TripCard extends StatelessWidget {
 
   /// For example "5,1 km · 3 lần xóc".
   final String subtitle;
-  final int bumpsToReview;
+
+  /// Bumps and weak-GPS quick-report drafts that still wait for review.
+  final int itemsToReview;
 
   /// A 64 px map of the route. Until the map SDK is in, a plain tile is drawn.
   final Widget? thumbnail;
@@ -30,7 +32,7 @@ class TripCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final needsReview = bumpsToReview > 0;
+    final needsReview = itemsToReview > 0;
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
@@ -57,7 +59,7 @@ class TripCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   needsReview
                       ? AppPill(
-                          label: '$bumpsToReview lần xóc chờ xem lại',
+                          label: '$itemsToReview mục chờ xem lại',
                           icon: AppIcons.activity,
                           color: AppColors.statusPending,
                           background: AppColors.statusPendingSoft,

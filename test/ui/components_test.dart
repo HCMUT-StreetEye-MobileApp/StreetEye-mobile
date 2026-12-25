@@ -40,11 +40,11 @@ void main() {
     expect(find.text('Đã bỏ qua'), findsOneWidget);
   });
 
-  testWidgets('a trip card shows how many bumps wait for review', (tester) async {
-    await _pump(tester, const TripCard(title: 'Hôm nay', subtitle: '5,1 km', bumpsToReview: 3));
-    expect(find.text('3 lần xóc chờ xem lại'), findsOneWidget);
+  testWidgets('a trip card shows how many items wait for review', (tester) async {
+    await _pump(tester, const TripCard(title: 'Hôm nay', subtitle: '5,1 km', itemsToReview: 3));
+    expect(find.text('3 mục chờ xem lại'), findsOneWidget);
 
-    await _pump(tester, const TripCard(title: 'Hôm qua', subtitle: '7,1 km', bumpsToReview: 0));
+    await _pump(tester, const TripCard(title: 'Hôm qua', subtitle: '7,1 km', itemsToReview: 0));
     expect(find.text('Đã xem lại'), findsOneWidget);
   });
 

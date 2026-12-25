@@ -180,8 +180,79 @@ void main() {
     await _waitUntil(tester, () => find.textContaining('Tuần này · 2 chuyến · 12 km').evaluate().isNotEmpty);
 
     expect(find.textContaining('Tuần này · 2 chuyến · 12 km'), findsOneWidget);
-    expect(find.text('1 lần xóc chờ xem lại'), findsOneWidget);
+    expect(find.text('1 mục chờ xem lại'), findsOneWidget);
     expect(find.text('Đã xem lại'), findsOneWidget);
+  });
+
+  testWidgets('weak-GPS drafts wait for review but are not counted as bumps', (tester) async {
+    _viewport(tester);
+    final now = DateTime.now().toUtc();
+    final db = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    final store = TripHistoryStore(db: db);
+    final repo = ContributionRepository(
+      api: StreetEyeApi(
+        baseUrl: 'https://api.test',
+        client: MockClient((_) async => http.Response('{}', 503)),
+      ),
+      db: db,
+      connectivity: const Stream.empty(),
+      sessions: const NoSessionProvider(),
+    );
+    addTearDown(repo.dispose);
+
+    BumpCandidate row(String id, BumpSource source) => BumpCandidate(
+          id: id,
+          observedAt: now.subtract(const Duration(minutes: 10)),
+          latitude: 10.77,
+          longitude: 106.66,
+          accuracyM: source == BumpSource.sensor ? 6 : 48,
+          headingDeg: null,
+          speedKmh: 25,
+          peakG: source == BumpSource.sensor ? 3.0 : 0,
+          source: source,
+        );
+
+    await tester.runAsync(() async {
+      await repo.start();
+      // draft-only: 1 draft. mixed: 1 bump and 1 draft.
+      await repo.recordBump(row('d1', BumpSource.manualDraft), tripId: 'draft-only');
+      await repo.recordBump(row('d2', BumpSource.manualDraft), tripId: 'mixed');
+      await repo.recordBump(row('b2', BumpSource.sensor), tripId: 'mixed');
+      expect(await store.bumpCountForTrip('draft-only'), 0);
+      expect(await store.bumpCountForTrip('mixed'), 1);
+
+      for (final (id, km, ago) in [('draft-only', 5100.0, 0), ('mixed', 7100.0, 1)]) {
+        await store.recordTrip(TripRecord(
+          tripId: id,
+          startedAt: now.subtract(Duration(days: ago, minutes: 20)),
+          endedAt: now.subtract(Duration(days: ago)),
+          distanceM: km,
+          bumpCount: await store.bumpCountForTrip(id),
+        ));
+      }
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      home: TripsScreen(tripHistory: store, contributions: repo, now: () => now),
+    ));
+    await _waitUntil(tester, () => find.textContaining('Tuần này').evaluate().isNotEmpty);
+
+    expect(find.text('5,1 km · không có xóc'), findsOneWidget);
+    expect(find.text('1 mục chờ xem lại'), findsOneWidget);
+    expect(find.text('7,1 km · 1 lần xóc'), findsOneWidget);
+    expect(find.text('2 mục chờ xem lại'), findsOneWidget);
+    expect(find.text('Đã xem lại'), findsNothing);
+
+    // Opening the draft-only trip and leaving it untouched keeps it unreviewed.
+    await tester.tap(find.text('5,1 km · không có xóc'));
+    await tester.pumpAndSettle();
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+    final trips = (await tester.runAsync(store.listTrips))!;
+    expect(trips.every((t) => t.reviewedAt == null), isTrue);
+    expect(find.text('Đã xem lại'), findsNothing);
   });
 
   testWidgets('contributions guest state invites sign-in and signed-in view refreshes status', (tester) async {

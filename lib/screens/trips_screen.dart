@@ -49,7 +49,7 @@ class TripsScreen extends StatefulWidget {
 
 class _TripsScreenState extends State<TripsScreen> {
   List<TripRecord> _trips = const [];
-  Map<String, int> _pendingByTrip = const {};
+  Map<String, TripPendingCounts> _pendingByTrip = const {};
   bool _loading = true;
 
   DateTime _now() => (widget.now ?? DateTime.now)();
@@ -65,7 +65,7 @@ class _TripsScreenState extends State<TripsScreen> {
 
   Future<void> _reload() async {
     final trips = await widget.tripHistory.listTrips();
-    final counts = await widget.tripHistory.pendingBumpCountsByTrip();
+    final counts = await widget.tripHistory.pendingCountsByTrip();
     if (!mounted) return;
     setState(() {
       _trips = trips;
@@ -96,7 +96,7 @@ class _TripsScreenState extends State<TripsScreen> {
         ),
       ),
     );
-    final remaining = await widget.tripHistory.bumpCountForTrip(trip.tripId);
+    final remaining = await widget.tripHistory.pendingReviewCountForTrip(trip.tripId);
     if (remaining == 0) {
       await widget.tripHistory.markReviewed(trip.tripId, _now().toUtc());
     }
@@ -169,7 +169,7 @@ class _TripsScreenState extends State<TripsScreen> {
                         TripCard(
                           title: _formatTripTitle(trip),
                           subtitle: _formatTripSubtitle(trip),
-                          bumpsToReview: _pendingByTrip[trip.tripId] ?? 0,
+                          itemsToReview: _pendingByTrip[trip.tripId]?.toReview ?? 0,
                           thumbnail: const _RouteThumbnail(),
                           onTap: () => _openTripReview(trip),
                         ),
@@ -186,7 +186,7 @@ class _TripsScreenState extends State<TripsScreen> {
     var total = 0;
     for (final entry in _pendingByTrip.entries) {
       if (!tripIds.contains(entry.key)) {
-        total += entry.value;
+        total += entry.value.toReview;
       }
     }
     return total;
@@ -263,7 +263,7 @@ class _TripsScreenState extends State<TripsScreen> {
 
   String _formatTripSubtitle(TripRecord trip) {
     final km = _formatKm(trip.distanceM / 1000.0);
-    final pending = _pendingByTrip[trip.tripId] ?? 0;
+    final pending = _pendingByTrip[trip.tripId]?.bumps ?? 0;
     final bumpCount = pending > trip.bumpCount ? pending : trip.bumpCount;
     final bumpPart = bumpCount > 0 ? '$bumpCount lần xóc' : 'không có xóc';
     return '$km km · $bumpPart';
