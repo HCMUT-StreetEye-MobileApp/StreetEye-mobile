@@ -9,6 +9,7 @@ import 'package:streeteye_test/components/navigation/route_status_banner.dart';
 import 'package:streeteye_test/components/navigation/turn_landmark_card.dart';
 import 'package:streeteye_test/components/report/quick_report_controller.dart';
 import 'package:streeteye_test/components/report/quick_report_sheet.dart';
+import 'package:streeteye_test/models/p1_landmark_models.dart';
 import 'package:streeteye_test/models/p1_route_models.dart';
 import 'package:streeteye_test/screens/post_ride_review_screen.dart';
 import 'package:streeteye_test/screens/saved_report_review_screen.dart';
@@ -87,6 +88,62 @@ void main() {
     expect(find.text('Mất mạng'), findsOneWidget);
     expect(find.text('Dữ liệu tuyến đã hết hạn. Chờ có mạng để cập nhật.'), findsOneWidget);
     expect(find.textContaining('Tín hiệu GPS yếu'), findsNothing);
+  });
+
+  testWidgets('banner near the destination names it instead of a turn', (tester) async {
+    _viewport(tester);
+    final landmark = LandmarkCardController();
+    addTearDown(landmark.dispose);
+    landmark.onApproachingTurn(
+      const EnrichedTurnCue(
+        maneuverId: 'end',
+        landmarkNameVi: 'Tô Hiến Thành',
+        instructionVi: 'Đến 300 Tô Hiến Thành',
+        location: GeoPoint(latitude: 10.7773, longitude: 106.6647),
+        approachBearing: 51,
+        exitBearing: 0,
+        roadName: 'Tô Hiến Thành',
+        isArrival: true,
+      ),
+      isOffline: false,
+      distanceMeters: 80,
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      theme: StreetEyeTheme.light(),
+      home: Scaffold(body: TurnLandmarkBanner(controller: landmark)),
+    ));
+    await tester.pump();
+
+    expect(find.text('80 m'), findsOneWidget);
+    expect(find.text('Đến 300 Tô Hiến Thành'), findsWidgets);
+    expect(find.textContaining('Chếch trái'), findsNothing);
+    expect(find.byIcon(Icons.flag_rounded), findsWidgets);
+  });
+
+  testWidgets('arrival stays on the banner when GPS turns weak and the data expires', (tester) async {
+    _viewport(tester);
+    final landmark = LandmarkCardController();
+    addTearDown(landmark.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      theme: StreetEyeTheme.light(),
+      home: Scaffold(
+        body: TurnLandmarkBanner(
+          controller: landmark,
+          destinationName: 'Trường ĐH Bách Khoa',
+          isGpsWeak: true,
+          isDataExpiredOffline: true,
+          hasArrived: true,
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    expect(find.text('Đã đến'), findsOneWidget);
+    expect(find.text('Trường ĐH Bách Khoa'), findsOneWidget);
+    expect(find.text('GPS yếu'), findsNothing);
+    expect(find.text('Mất mạng · Dữ liệu hết hạn'), findsNothing);
   });
 
   testWidgets('navigation banners keep turn guidance and show both expired reload and saved draft', (tester) async {

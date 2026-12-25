@@ -124,6 +124,7 @@ class EnrichedTurnCue {
     this.roadName,
     this.images = const [],
     this.serverFallbackReason,
+    this.isArrival = false,
   });
 
   final String maneuverId;
@@ -139,8 +140,12 @@ class EnrichedTurnCue {
   final List<LandmarkImageInfo> images;
   final LandmarkFallbackReason? serverFallbackReason;
 
-  TurnDirection get direction =>
-      TurnDirection.fromBearings(approachBearing, exitBearing);
+  /// See [RouteManeuver.isArrival].
+  final bool isArrival;
+
+  TurnDirection get direction => isArrival
+      ? TurnDirection.arrive
+      : TurnDirection.fromBearings(approachBearing, exitBearing);
 
   /// Picks the highest-priority usable image under current network/expiry state.
   LandmarkImageInfo? selectUsableImage({
@@ -181,6 +186,7 @@ class EnrichedTurnCue {
     String? roadName,
     double? exitBearing,
     LandmarkFallbackReason? serverFallbackReason,
+    bool? isArrival,
   }) =>
       EnrichedTurnCue(
         maneuverId: maneuverId,
@@ -195,6 +201,7 @@ class EnrichedTurnCue {
         roadName: roadName ?? this.roadName,
         images: images ?? this.images,
         serverFallbackReason: serverFallbackReason ?? this.serverFallbackReason,
+        isArrival: isArrival ?? this.isArrival,
       );
 
   factory EnrichedTurnCue.fromTurnCuePoint(TurnCuePoint cue) => EnrichedTurnCue(

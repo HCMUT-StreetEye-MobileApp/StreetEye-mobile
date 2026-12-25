@@ -239,6 +239,157 @@ void main() {
       expect(controller.remainingDistanceMeters, 300);
     });
 
+    test('arrival is kept when GPS jumps after parking and cleared by a new route', () async {
+      final dest = StreetEyePilotData.presets.first;
+      PlannedRouteOption route(String id, double endLat) => PlannedRouteOption(
+            id: id,
+            routeRevision: id,
+            label: id,
+            summaryNote: id,
+            distanceMeters: 300,
+            durationSeconds: 60,
+            originLabel: 'A',
+            destination: dest,
+            dataMode: 'demo',
+            geometry: [
+              const GeoPoint(latitude: 10.7642, longitude: 106.6562),
+              GeoPoint(latitude: endLat, longitude: 106.6562),
+            ],
+            maneuvers: const [],
+          );
+      final planner = _FakeRoutePlanner(routesToReturn: [route('near', 10.7660)]);
+      final controller = _buildController(planner);
+      addTearDown(controller.dispose);
+      await controller.selectDestination(dest);
+      await controller.startNavigation(allowWithoutGps: true);
+      final onPosition = controller.locationService.onPosition!;
+
+      onPosition(_gpsPos(10.7650, 106.6562));
+      expect(controller.arrivedAt, isNull);
+      onPosition(_gpsPos(10.7659, 106.6562));
+      final arrivedAt = controller.arrivedAt;
+      expect(arrivedAt, isNotNull);
+      onPosition(_gpsPos(10.7664, 106.6562, speed: 0));
+      expect(controller.arrivedAt, arrivedAt, reason: '44 m off is GPS noise at a standstill');
+
+      planner.routesToReturn = [route('far', 10.7760)];
+      await controller.rerouteFromCurrentPosition();
+      expect(controller.arrivedAt, isNull);
+    });
+
+    test('landmark card near the destination does not show a turn', () async {
+      final dest = StreetEyePilotData.presets.first;
+      const end = GeoPoint(latitude: 10.7660, longitude: 106.6562);
+      final planner = _FakeRoutePlanner(routesToReturn: [
+        PlannedRouteOption(
+          id: 'r',
+          routeRevision: 'r',
+          label: 'r',
+          summaryNote: 'r',
+          distanceMeters: 200,
+          durationSeconds: 60,
+          originLabel: 'A',
+          destination: dest,
+          dataMode: 'demo',
+          geometry: const [GeoPoint(latitude: 10.7642, longitude: 106.6562), end],
+          maneuvers: const [
+            RouteManeuver(
+              maneuverId: 'end',
+              location: end,
+              instructionVi: 'Đến nhà',
+              isArrival: true,
+            ),
+          ],
+        ),
+      ]);
+      final controller = _buildController(
+        planner,
+        catalogAdapter: _ControllableCatalogAdapter(
+          previewHandler: (_) async => const EnrichedSnapshotData(
+            hazards: [],
+            turnCues: [
+              EnrichedTurnCue(
+                maneuverId: 'end',
+                landmarkNameVi: 'Nhà',
+                instructionVi: 'Đến nhà',
+                location: end,
+                approachBearing: 0,
+                exitBearing: 90,
+              ),
+            ],
+            cueFallbackReasons: {},
+            warnings: [],
+          ),
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.selectDestination(dest);
+      await controller.startNavigation(allowWithoutGps: true);
+
+      controller.locationService.onPosition!(_gpsPos(10.7654, 106.6562));
+      final cue = controller.landmarkCardController.state.activeCue!;
+      expect(cue.direction, TurnDirection.arrive);
+      expect(controller.arrivedAt, isNull);
+    });
+
+    test('OSRM arrival step is shown as a destination, not as a turn', () async {
+      final client = MockClient((_) async => http.Response(
+            jsonEncode({
+              'routes': [
+                {
+                  'distance': 1055,
+                  'duration': 150,
+                  'geometry': {
+                    'coordinates': [
+                      [106.6581, 10.7704],
+                      [106.6647, 10.7773],
+                    ],
+                  },
+                  'legs': [
+                    {
+                      'steps': [
+                        {
+                          'name': 'Tô Hiến Thành',
+                          'distance': 1055,
+                          'maneuver': {'type': 'depart', 'location': [106.6581, 10.7704]},
+                        },
+                        {
+                          'name': 'Tô Hiến Thành',
+                          'distance': 0,
+                          'maneuver': {
+                            'type': 'arrive',
+                            'bearing_before': 51,
+                            'bearing_after': 0,
+                            'location': [106.6647, 10.7773],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          ));
+      final planner = OsrmRoutePlannerService(osrmBaseUrl: 'https://osrm.test', client: client);
+      final routes = await planner.planRoutes(
+        origin: const GeoPoint(latitude: 10.7704, longitude: 106.6581),
+        originLabel: 'A',
+        destination: const DestinationPlace(
+          id: 'd',
+          name: '300 Tô Hiến Thành',
+          address: '',
+          location: GeoPoint(latitude: 10.7773, longitude: 106.6647),
+          regionKey: 'q10',
+        ),
+        dataMode: 'live',
+      );
+      final last = routes.first.maneuvers.single;
+      expect(last.instructionVi, 'Đến 300 Tô Hiến Thành');
+      expect(last.direction, TurnDirection.arrive);
+    });
+
     test('searchDestination debounces rapid keystrokes and drops stale out-of-order results', () {
       fakeAsync((async) {
         final pending = <String, Completer<List<DestinationPlace>>>{};

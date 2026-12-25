@@ -11,6 +11,7 @@ class RouteProgressSnapshot {
     required this.crossTrackMeters,
     required this.progressMeters,
     required this.isOffRoute,
+    required this.hasArrived,
   });
 
   final int nextManeuverIndex;
@@ -18,6 +19,9 @@ class RouteProgressSnapshot {
   final double crossTrackMeters;
   final double progressMeters;
   final bool isOffRoute;
+
+  /// The rider is at the end of the route, not just near it on another leg.
+  final bool hasArrived;
 }
 
 class _SegmentProjection {
@@ -52,6 +56,7 @@ class RouteProgressTracker {
   }
 
   static const double offRouteThresholdMeters = 90.0;
+  static const double arrivalRadiusMeters = 30.0;
   static const double _metersPerDegLat = math.pi / 180.0 * 6371000.0;
   static const double _candidateCrossTrackSlopMeters = 25.0;
   // Must stay strictly > 1.0 by triangle inequality so advancing onto the next
@@ -332,6 +337,7 @@ class RouteProgressTracker {
         crossTrackMeters: crossTrack,
         progressMeters: _progressMeters,
         isOffRoute: isOffRoute,
+        hasArrived: false,
       );
     }
 
@@ -365,6 +371,7 @@ class RouteProgressTracker {
         crossTrackMeters: globalMinCrossTrack,
         progressMeters: _progressMeters,
         isOffRoute: true,
+        hasArrived: false,
       );
     }
 
@@ -411,6 +418,8 @@ class RouteProgressTracker {
 
     final chosen = best!;
     _progressMeters = chosen.along;
+    final hasArrived = _totalLength - _progressMeters <= arrivalRadiusMeters &&
+        chosen.crossTrack <= arrivalRadiusMeters;
 
     if (_maneuvers.isEmpty) {
       return RouteProgressSnapshot(
@@ -419,6 +428,7 @@ class RouteProgressTracker {
         crossTrackMeters: chosen.crossTrack,
         progressMeters: _progressMeters,
         isOffRoute: false,
+        hasArrived: hasArrived,
       );
     }
 
@@ -445,6 +455,7 @@ class RouteProgressTracker {
       crossTrackMeters: chosen.crossTrack,
       progressMeters: _progressMeters,
       isOffRoute: false,
+      hasArrived: hasArrived,
     );
   }
 }

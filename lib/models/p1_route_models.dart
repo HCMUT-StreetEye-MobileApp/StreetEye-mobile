@@ -132,6 +132,7 @@ class RouteManeuver {
     this.distanceFromStartMeters = 0,
     this.segmentDistanceMeters = 0,
     this.afterTurnDistanceMeters = 0,
+    this.isArrival = false,
   });
 
   final String maneuverId;
@@ -148,8 +149,13 @@ class RouteManeuver {
   /// Distance traveled along the road immediately after completing this turn.
   final double afterTurnDistanceMeters;
 
-  TurnDirection get direction =>
-      TurnDirection.fromBearings(approachBearing, exitBearing);
+  /// The end of the route. Its bearings say nothing about a turn: OSRM always
+  /// sends 0 as the exit bearing here.
+  final bool isArrival;
+
+  TurnDirection get direction => isArrival
+      ? TurnDirection.arrive
+      : TurnDirection.fromBearings(approachBearing, exitBearing);
 
   Map<String, dynamic> toApiJson() => {
         'maneuver_id': maneuverId,
