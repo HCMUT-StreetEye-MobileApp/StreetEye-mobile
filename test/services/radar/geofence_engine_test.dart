@@ -230,4 +230,109 @@ void main() {
       expect(approachedId, isNull);
     });
   });
+
+  group('Post-pass Hazard Verification (Issue 1)', () {
+    test('Fires onPassedHazard only after passing, not at 95m ahead', () {
+      HazardPoint? passed;
+
+      // 1. 76m ahead -> voice alert fires, but NOT passed yet
+      final alerts = engine.evaluate(
+        userLat: 10.880,
+        userLng: 106.7983,
+        userHeading: 90,
+        hazards: [pothole],
+        turnCues: [],
+        onApproachingTurn: (_) {},
+        onPassedTurn: (_) {},
+        onPassedHazard: (h) => passed = h,
+      );
+      expect(alerts.length, 1);
+      expect(passed, isNull);
+
+      // 2. 10m before hazard -> marks reached, still ahead
+      engine.evaluate(
+        userLat: 10.880,
+        userLng: 106.79891,
+        userHeading: 90,
+        hazards: [pothole],
+        turnCues: [],
+        onApproachingTurn: (_) {},
+        onPassedTurn: (_) {},
+        onPassedHazard: (h) => passed = h,
+      );
+      expect(passed, isNull);
+
+      // 3. 10m past hazard (heading East, hazard is now West = 270°) -> fires!
+      engine.evaluate(
+        userLat: 10.880,
+        userLng: 106.79909,
+        userHeading: 90,
+        hazards: [pothole],
+        turnCues: [],
+        onApproachingTurn: (_) {},
+        onPassedTurn: (_) {},
+        onPassedHazard: (h) => passed = h,
+      );
+      expect(passed?.id, 'h1');
+    });
+
+    test('Does NOT fire onPassedHazard if rider U-turns before reaching it', () {
+      HazardPoint? passed;
+
+      // 1. Alerted at 76m ahead
+      engine.evaluate(
+        userLat: 10.880,
+        userLng: 106.7983,
+        userHeading: 90,
+        hazards: [pothole],
+        turnCues: [],
+        onApproachingTurn: (_) {},
+        onPassedTurn: (_) {},
+        onPassedHazard: (h) => passed = h,
+      );
+
+      // 2. U-turn at 50m before hazard (never within 20m)
+      engine.evaluate(
+        userLat: 10.880,
+        userLng: 106.79855,
+        userHeading: 270,
+        hazards: [pothole],
+        turnCues: [],
+        onApproachingTurn: (_) {},
+        onPassedTurn: (_) {},
+        onPassedHazard: (h) => passed = h,
+      );
+
+      expect(passed, isNull);
+    });
+  });
+
+  group('Trip Reset (Issue 2)', () {
+    test('Re-alerts hazard and turn cue on a new trip after reset()', () {
+      final turns = <String>[];
+      // 76 m before the hazard, then 76 m before the turn.
+      List<HazardPoint> ride() => [
+            for (final lng in [106.7983, 106.7993])
+              ...engine.evaluate(
+                userLat: 10.880,
+                userLng: lng,
+                userHeading: 90,
+                hazards: [pothole],
+                turnCues: [turnCue],
+                onApproachingTurn: (c) => turns.add(c.maneuverId),
+                onPassedTurn: (_) {},
+              ),
+          ];
+
+      expect(ride().single.id, 'h1');
+      expect(ride(), isEmpty, reason: 'one alert per hazard in the same trip');
+      expect(turns, ['turn-1']);
+
+      engine.reset();
+      expect(ride().single.id, 'h1');
+      expect(turns, ['turn-1', 'turn-1']);
+    });
+  });
+
 }
+

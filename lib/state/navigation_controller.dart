@@ -179,6 +179,20 @@ class NavigationController extends ChangeNotifier {
   double? _distanceToNextManeuverMeters;
   ApproachingHazardNotice? _approachingHazard;
   HazardPoint? _recentlyPassedHazard;
+
+  /// Passed, but the bike has not been slow enough to ask about it yet.
+  HazardPoint? _hazardToVerify;
+
+  /// Heading while riding. A standing bike often reports 0 instead.
+  double? _travelHeadingDeg;
+
+  /// Answering a question while riding faster than this is not safe.
+  static const double _verifyBelowMps = 10 / 3.6;
+
+  /// The server ignores votes from further away than 30 m plus the GPS accuracy.
+  static const double _verifyWithinMeters = 30;
+
+  static const double _headingReliableFromMps = 1.5;
   List<EnrichedHazard> _devSimulatedHazards = const [];
   final Map<String, List<LandmarkImageInfo>> _onlineLandmarkImagesByCueId = {};
   double _remainingDistanceMeters = 0;
@@ -583,10 +597,13 @@ class NavigationController extends ChangeNotifier {
               ),
           ];
 
+    if (pos.speed >= _headingReliableFromMps && pos.heading.isFinite && pos.heading >= 0) {
+      _travelHeadingDeg = pos.heading;
+    }
     final alerts = geofenceEngine.evaluate(
       userLat: pos.latitude,
       userLng: pos.longitude,
-      userHeading: pos.heading,
+      userHeading: _travelHeadingDeg ?? pos.heading,
       hazards: liveHazards,
       turnCues: liveCues,
       onApproachingTurn: (cue) {
@@ -610,13 +627,14 @@ class NavigationController extends ChangeNotifier {
       onPassedTurn: (maneuverId) {
         landmarkCardController.onPassedTurn(maneuverId);
       },
+      onPassedHazard: (hazard) {
+        if (_hazardAlertsEnabled) _hazardToVerify = hazard;
+      },
     );
+    _askAboutPassedHazard(pos);
 
     for (final h in alerts) {
-      if (_hazardAlertsEnabled) {
-        if (_audioEnabled && !kIsWeb) audioService.speakHazard(h);
-        _recentlyPassedHazard = h;
-      }
+      if (_hazardAlertsEnabled && _audioEnabled && !kIsWeb) audioService.speakHazard(h);
     }
 
     final activeCue = landmarkCardController.state.activeCue;
@@ -664,6 +682,25 @@ class NavigationController extends ChangeNotifier {
         _routeError = null;
       }
       _rerouteError = null;
+    }
+  }
+
+  /// Shows the "Vẫn còn / Đã hết" card once the bike is slow or standing, as long
+  /// as a vote from here still counts.
+  void _askAboutPassedHazard(Position pos) {
+    final hazard = _hazardToVerify;
+    if (hazard == null) return;
+    final distanceM = GeofenceEngine.haversineMeters(
+      pos.latitude,
+      pos.longitude,
+      hazard.lat,
+      hazard.lng,
+    );
+    if (distanceM > _verifyWithinMeters) {
+      _hazardToVerify = null;
+    } else if (pos.speed < _verifyBelowMps) {
+      _hazardToVerify = null;
+      _recentlyPassedHazard = hazard;
     }
   }
 
@@ -1094,6 +1131,7 @@ class NavigationController extends ChangeNotifier {
     if (!enabled) {
       _approachingHazard = null;
       _recentlyPassedHazard = null;
+      _hazardToVerify = null;
     }
     final prefs = preferences;
     if (prefs != null) unawaited(prefs.setHazardAlertsEnabled(enabled));
@@ -1135,6 +1173,9 @@ class NavigationController extends ChangeNotifier {
           )
         : null;
     landmarkCardController.reset();
+    geofenceEngine.reset();
+    _hazardToVerify = null;
+    _travelHeadingDeg = null;
     _tripStartedAt = DateTime.now().toUtc();
     _tripDistanceMeters = 0;
     _lastTripPos = null;
