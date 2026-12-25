@@ -3,7 +3,7 @@ import '../../services/demo/demo_trip.dart';
 import '../../theme/streeteye_tokens.dart';
 import '../../ui/widgets/app_toast.dart';
 
-/// Opens the demo trip from the search panel.
+/// Opens a demo trip from the search panel.
 class DemoTripTile extends StatelessWidget {
   const DemoTripTile({super.key, required this.trip, required this.onTap});
 
@@ -27,7 +27,9 @@ class DemoTripTile extends StatelessWidget {
       ),
       title: Text(route.destination.name, style: StreetEyeTypography.titleMedium),
       subtitle: Text(
-        'Xe tự chạy $km km, khoảng ${(route.durationSeconds / 60).round()} phút. Không cần GPS.',
+        trip.weakGps == null
+            ? 'Xe tự chạy $km km, khoảng ${route.durationMinutes} phút. Không cần GPS.'
+            : 'Xe dừng đèn đỏ rồi qua đoạn GPS yếu, khoảng ${route.durationMinutes} phút.',
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: StreetEyeTypography.caption,

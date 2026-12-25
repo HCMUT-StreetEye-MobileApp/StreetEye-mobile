@@ -70,6 +70,21 @@ flutter build apk --release --dart-define=STREETEYE_API=https://streeteye-api.on
 
 The installable APK will be output at `build/app/outputs/flutter-apk/app-release.apk`.
 
+## Demo Without Riding
+
+**In the app (phone or emulator).** With `STREETEYE_DATA_MODE=demo`, tap the search box on the map and pick a trip:
+- `Demo · 300 Tô Hiến Thành`: a steady ride past a pothole, a roadwork and a flood, with one bump to review.
+- `Demo · GPS yếu · Tô Hiến Thành`: the same ride with a 10-second stop, then about 25 seconds of weak GPS to try a report saved for later.
+
+**On the emulator only.** `tool/demo_drive.py` drives the emulator's GPS along the same route, so the normal search, routing and sensors are used:
+
+```bash
+pip install grpcio                 # sends heading and speed; without it alerts stay quiet
+python3 tool/demo_drive.py         # parks at the start; follow the printed steps
+```
+
+While driving: `b` bump, `p` pause, `+`/`-` speed, `q` quit. Add `--detour` to swing off the route. The script reads `STREETEYE_API` from `dart_defines.local.json`, the environment or `--api`. It cannot simulate weak GPS.
+
 ---
 
 ## Module Architecture & Documentation

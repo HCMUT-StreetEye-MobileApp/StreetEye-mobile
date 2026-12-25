@@ -65,7 +65,7 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
     widget.controller.selectDestination(place);
   }
 
-  Future<void> _selectDemoTrip() async {
+  Future<void> _selectDemoTrip(DemoTrip trip) async {
     _closeSearchSheet();
     // The demo route is ready at once. Fitting it to the map while the keyboard
     // still covers half of the screen would zoom far out.
@@ -74,7 +74,7 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
       await WidgetsBinding.instance.endOfFrame;
     }
     if (!mounted) return;
-    await widget.controller.selectDemoTrip(DemoTrip.q10);
+    await widget.controller.selectDemoTrip(trip);
   }
 
   Future<void> _handleMyLocationTap() async {
@@ -665,7 +665,7 @@ class _SearchResultsBody extends StatelessWidget {
 
   final NavigationController controller;
   final ValueChanged<DestinationPlace> onSelectPlace;
-  final VoidCallback onSelectDemoTrip;
+  final ValueChanged<DemoTrip> onSelectDemoTrip;
 
   @override
   Widget build(BuildContext context) {
@@ -704,12 +704,62 @@ class _SearchResultsBody extends StatelessWidget {
       );
     }
 
+    // The demo trips scroll with the results: with the keyboard open, a small
+    // screen has no room to keep them in place.
+    return ListView.separated(
+      padding: EdgeInsets.zero,
+      itemCount: results.length + 1,
+      separatorBuilder: (_, index) =>
+          index == 0 ? const SizedBox.shrink() : const Divider(height: 1),
+      itemBuilder: (context, index) {
+        if (index == 0) return _buildHeader();
+        final place = results[index - 1];
+        return ListTile(
+          key: ValueKey(place.id),
+          minVerticalPadding: 12,
+          leading: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: place.isPilotPreset
+                  ? StreetEyeColors.primaryBlueSoft
+                  : StreetEyeColors.surfaceSubtle,
+              borderRadius: StreetEyeRadii.control,
+            ),
+            child: Icon(
+              place.isPilotPreset
+                  ? Icons.star_rounded
+                  : Icons.place_outlined,
+              color: place.isPilotPreset
+                  ? StreetEyeColors.primaryBlue
+                  : StreetEyeColors.inkSecondary,
+            ),
+          ),
+          title: Text(place.name, style: StreetEyeTypography.titleMedium),
+          subtitle: Text(
+            place.address,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: StreetEyeTypography.caption,
+          ),
+          trailing: const Icon(
+            Icons.directions_rounded,
+            color: StreetEyeColors.primaryBlue,
+          ),
+          onTap: () => onSelectPlace(place),
+        );
+      },
+    );
+  }
+
+  Widget _buildHeader() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (controller.canRunDemoTrip && controller.searchQuery.trim().isEmpty) ...[
           const SizedBox(height: StreetEyeSpacing.sm),
-          DemoTripTile(trip: DemoTrip.q10, onTap: onSelectDemoTrip),
+          for (final trip in DemoTrip.all)
+            DemoTripTile(trip: trip, onTap: () => onSelectDemoTrip(trip)),
           const Divider(height: 1),
         ],
         Padding(
@@ -722,53 +772,10 @@ class _SearchResultsBody extends StatelessWidget {
           child: Text(
             controller.searchQuery.trim().isEmpty
                 ? 'Địa điểm thử nghiệm (Quận 10 & ĐHQG)'
-                : 'Kết quả tìm kiếm (${results.length})',
+                : 'Kết quả tìm kiếm (${controller.searchResults.length})',
             style: StreetEyeTypography.labelBold.copyWith(
               color: StreetEyeColors.inkSecondary,
             ),
-          ),
-        ),
-        Expanded(
-          child: ListView.separated(
-            itemCount: results.length,
-            separatorBuilder: (_, _) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final place = results[index];
-              return ListTile(
-                key: ValueKey(place.id),
-                minVerticalPadding: 12,
-                leading: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: place.isPilotPreset
-                        ? StreetEyeColors.primaryBlueSoft
-                        : StreetEyeColors.surfaceSubtle,
-                    borderRadius: StreetEyeRadii.control,
-                  ),
-                  child: Icon(
-                    place.isPilotPreset
-                        ? Icons.star_rounded
-                        : Icons.place_outlined,
-                    color: place.isPilotPreset
-                        ? StreetEyeColors.primaryBlue
-                        : StreetEyeColors.inkSecondary,
-                  ),
-                ),
-                title: Text(place.name, style: StreetEyeTypography.titleMedium),
-                subtitle: Text(
-                  place.address,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: StreetEyeTypography.caption,
-                ),
-                trailing: const Icon(
-                  Icons.directions_rounded,
-                  color: StreetEyeColors.primaryBlue,
-                ),
-                onTap: () => onSelectPlace(place),
-              );
-            },
           ),
         ),
       ],
