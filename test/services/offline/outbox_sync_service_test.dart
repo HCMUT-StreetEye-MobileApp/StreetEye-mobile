@@ -22,7 +22,7 @@ class FakeServer {
   final requests = <(String path, String payload, String token)>[];
 
   /// Kết quả ép buộc cho các request tới: mã HTTP, 'drop' (mất mạng, chưa lưu),
-  /// hoặc 'lost-answer' (server đã lưu nhưng mất trả lời).
+  /// 'lost-answer' (server đã lưu nhưng mất trả lời), hoặc cả một trả lời cụ thể.
   final script = <Object>[];
   Completer<void>? gate;
 
@@ -33,6 +33,7 @@ class FakeServer {
     if (user == null) return const ContributionResponse(statusCode: 401, body: '');
     final forced = script.isEmpty ? null : script.removeAt(0);
     if (forced == 'drop') throw http.ClientException('no network');
+    if (forced is ContributionResponse) return forced;
     if (forced is int) {
       return ContributionResponse(
         statusCode: forced,
@@ -50,6 +51,42 @@ class FakeServer {
     if (forced == 'lost-answer') throw http.ClientException('timed out');
     return ContributionResponse(statusCode: replay ? 200 : 201, body: '{}');
   }
+}
+
+/// Server bận, yêu cầu chờ 5 phút.
+const busyFor5Min =
+    ContributionResponse(statusCode: 503, body: '', retryAfter: Duration(seconds: 300));
+
+/// Hẹn giờ do test tự bấm, để thử đúng 300 giây mà không phải chờ thật.
+class ManualTimer implements Timer {
+  ManualTimer(this._callback);
+  final void Function() _callback;
+
+  @override
+  bool isActive = true;
+  @override
+  int get tick => isActive ? 0 : 1;
+  @override
+  void cancel() => isActive = false;
+
+  void fire() {
+    isActive = false;
+    _callback();
+  }
+}
+
+/// Chạy [body], thay mọi hẹn giờ 300 giây bằng [ManualTimer] gom vào `timers`.
+Future<void> withManualTimers(Future<void> Function(List<ManualTimer> timers) body) {
+  final timers = <ManualTimer>[];
+  return runZoned(
+    () => body(timers),
+    zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, duration, callback) {
+      if (duration != busyFor5Min.retryAfter) return parent.createTimer(zone, duration, callback);
+      final timer = ManualTimer(callback);
+      timers.add(timer);
+      return timer;
+    }),
+  );
 }
 
 class FakeSessions implements SessionProvider {
@@ -70,12 +107,13 @@ void main() {
   late FakeServer server;
   late FakeSessions sessions;
   late StreamController<List<ConnectivityResult>> connectivity;
+  late DateTime clock; // giờ điện thoại, test có thể chỉnh
   final services = <OutboxSyncService>[];
 
   OutboxSyncService open() {
     final s = OutboxSyncService(
         sender: server.send, sessions: sessions, db: db,
-        connectivity: connectivity.stream, now: () => now);
+        connectivity: connectivity.stream, now: () => clock);
     services.add(s);
     return s;
   }
@@ -95,7 +133,13 @@ void main() {
         'detected_at': now.subtract(ago).millisecondsSinceEpoch,
       });
 
+  List<String> sentIds() => [
+        for (final (_, payload, _) in server.requests)
+          (jsonDecode(payload) as Map)['client_event_id'] as String,
+      ];
+
   setUp(() {
+    clock = now;
     db = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
     server = FakeServer();
     sessions = FakeSessions();
@@ -217,6 +261,86 @@ void main() {
     expect(s.nextRetryAt, now.add(const Duration(seconds: 42)));
     expect((await item(s, 'e1')).status, OutboxStatus.queued);
   });
+
+  test('Retry-After 300: trong lúc chờ không gửi, hết giờ tự gửi cả hàng đợi theo thứ tự',
+      () => withManualTimers((timers) async {
+            final s = open();
+            await s.start();
+            server.script.add(busyFor5Min);
+            await s.enqueue(flag('e1'));
+            await s.idle;
+            final retryAt = now.add(const Duration(minutes: 5));
+            expect(sentIds(), ['e1']);
+            expect(s.nextRetryAt, retryAt);
+
+            // Thêm báo cáo: lưu vào máy ngay nhưng chưa gửi.
+            clock = now.add(const Duration(minutes: 1));
+            await s.enqueue(flag('e2'));
+            await s.idle;
+            expect(await s.pendingCount(), 2);
+            clock = now.add(const Duration(minutes: 2));
+            await insertBump('e3');
+            await s.confirmBump('e3');
+            await s.idle;
+            expect(await s.pendingCount(), 3);
+
+            // Có mạng lại.
+            connectivity.add([ConnectivityResult.none]);
+            connectivity.add([ConnectivityResult.mobile]);
+            await pumpEventQueue();
+            await s.idle;
+
+            // Mở lại màn hình app, sát lúc hết giờ.
+            clock = retryAt.subtract(const Duration(milliseconds: 1));
+            await s.flush();
+
+            expect(sentIds(), ['e1']);
+            expect(s.nextRetryAt, retryAt);
+            expect(s.lastError, isA<ApiException>()); // giao diện vẫn báo máy chủ bận
+            expect(timers.single.isActive, isTrue); // giữ nguyên hẹn giờ cũ
+
+            clock = retryAt;
+            timers.single.fire();
+            await s.idle;
+            expect(sentIds(), ['e1', 'e1', 'e2', 'e3']);
+            expect(await s.pendingCount(), 0);
+            expect(s.nextRetryAt, isNull);
+          }));
+
+  test('Retry-After: máy ngủ làm hẹn giờ trễ thì mở lại app là gửi ngay',
+      () => withManualTimers((timers) async {
+            final s = open();
+            server.script.add(busyFor5Min);
+            await s.enqueue(flag('e1'));
+            await s.idle;
+
+            clock = now.add(const Duration(minutes: 5));
+            await s.flush();
+            expect(sentIds(), ['e1', 'e1']);
+            expect(await s.pendingCount(), 0);
+            expect(timers.single.isActive, isFalse);
+          }));
+
+  test('Retry-After: đồng hồ máy bị chỉnh lùi vẫn gửi khi hết giờ, sau đó không còn chặn',
+      () => withManualTimers((timers) async {
+            final s = open();
+            await s.start();
+            server.script.addAll([busyFor5Min, 'drop']);
+            await s.enqueue(flag('e1'));
+            await s.idle;
+
+            clock = now.subtract(const Duration(hours: 1));
+            timers.single.fire();
+            await s.idle;
+            expect(sentIds(), ['e1', 'e1']);
+
+            // Lần này chỉ mất mạng, không có Retry-After: có mạng lại là gửi ngay.
+            connectivity.add([ConnectivityResult.mobile]);
+            await pumpEventQueue();
+            await s.idle;
+            expect(sentIds(), ['e1', 'e1', 'e1']);
+            expect(await s.pendingCount(), 0);
+          }));
 
   test('token hết hạn được làm mới một lần rồi gửi tiếp', () async {
     sessions

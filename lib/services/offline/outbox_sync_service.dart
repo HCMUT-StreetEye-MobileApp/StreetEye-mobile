@@ -78,6 +78,9 @@ class OutboxSyncService {
   DateTime? get nextRetryAt => _nextRetryAt;
   DateTime? _nextRetryAt;
 
+  /// Server yêu cầu chờ (Retry-After): trước thời điểm này [flush] không gửi gì.
+  DateTime? _holdUntil;
+
   /// Báo cho giao diện mỗi khi hàng đợi thay đổi (không bắt buộc).
   void Function()? onChanged;
 
@@ -176,6 +179,7 @@ class OutboxSyncService {
 
   /// Gửi lần lượt theo thứ tự tạo. Gọi lúc nào cũng an toàn; gọi khi đang gửi thì
   /// nhập vào lượt hiện tại và mục mới thêm vẫn được gửi ngay sau đó.
+  /// Khi server còn yêu cầu chờ (Retry-After) thì không gửi, hẹn giờ cũ sẽ gửi sau.
   Future<void> flush() {
     if (_disposed) return Future.value();
     final running = _flushing;
@@ -183,6 +187,8 @@ class OutboxSyncService {
       _flushAgain = true;
       return running;
     }
+    final hold = _holdUntil;
+    if (hold != null && _now().isBefore(hold)) return Future.value();
     final run = _flushing = _runFlush();
     _changed(); // giao diện hiện "đang gửi" ngay
     return run;
@@ -207,6 +213,7 @@ class OutboxSyncService {
     _retryTimer?.cancel();
     _retryTimer = null;
     _nextRetryAt = null;
+    _holdUntil = null;
 
     var session = await sessions.current();
     _waitingForLogin = session == null;
@@ -289,9 +296,11 @@ class OutboxSyncService {
     final delay = serverHint ?? retryDelays[math.min(_failures, retryDelays.length - 1)];
     _failures++;
     _nextRetryAt = _now().add(delay);
+    _holdUntil = serverHint == null ? null : _nextRetryAt;
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
       _retryTimer = null;
+      _holdUntil = null; // đã chờ đủ, kể cả khi đồng hồ máy bị chỉnh lùi
       unawaited(flush());
     });
   }
