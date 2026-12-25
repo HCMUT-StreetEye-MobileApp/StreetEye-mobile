@@ -101,6 +101,18 @@ void main() {
     });
   });
 
+  test('Reports every fix as raw, but only accurate ones for guidance', () {
+    run((async) {
+      final raw = <double>[];
+      service.onRawFix = (pos) => raw.add(pos.accuracy);
+      send(async, 1, kmh: 20, accuracy: 6);
+      send(async, 2, kmh: 20, accuracy: 30);
+      send(async, 3, kmh: 20, accuracy: 60);
+      expect(raw, [6, 30, 60]);
+      expect(delivered.map((p) => p.accuracy), [6]);
+    });
+  });
+
   test('Never changes the stream while the app is in the background', () {
     run((async) {
       lifecycle(async, AppLifecycleState.inactive);

@@ -36,7 +36,12 @@ class LocationService {
   bool _autoThrottle = true;
   GpsMode? _activeMode;
 
+  /// Fixes accurate enough for guidance and alerts.
   void Function(Position pos)? onPosition;
+
+  /// Every fix, including those the 25 m filter keeps out of [onPosition].
+  /// Reports need it: an older accurate fix would place them where the rider was.
+  void Function(Position pos)? onRawFix;
   void Function(bool isWeak)? onGpsWeakState;
   void Function(GpsMode mode)? onModeChanged;
 
@@ -112,6 +117,7 @@ class LocationService {
 
   void _handleFix(Position pos) {
     if (!_running) return;
+    onRawFix?.call(pos);
 
     final changed = _policy.update(
       lat: pos.latitude,

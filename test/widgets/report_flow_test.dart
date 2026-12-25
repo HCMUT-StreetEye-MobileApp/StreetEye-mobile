@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +42,17 @@ class _Session implements SessionProvider {
   @override
   Future<ApiSession?> current({bool refresh = false}) async =>
       const ApiSession(userId: 'u1', accessToken: 'tok');
+}
+
+class _SilentAudio extends AudioRadarService {
+  @override
+  void speakHazard(HazardPoint h) {}
+
+  @override
+  void enqueue(String text) {}
+
+  @override
+  Future<void> dispose() async {}
 }
 
 class _FakeGateway implements LocationPermissionGateway {
@@ -130,6 +144,16 @@ void _phoneViewport(WidgetTester tester) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 }
+
+/// Loads the app's font. The default test font is so wide that the bottom bar wraps
+/// and covers the "Báo" button.
+Future<void> _loadAppFont(WidgetTester tester) => tester.runAsync(() {
+      final loader = FontLoader('BeVietnamPro');
+      for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+        loader.addFont(rootBundle.load('assets/fonts/BeVietnamPro-$weight.ttf'));
+      }
+      return loader.load();
+    });
 
 /// A screen with one button that opens the sheet, like the "Báo" button in navigation.
 Widget _sheetHost(QuickReportController Function() build, {VoidCallback? onSavedDraft}) => MaterialApp(
@@ -431,6 +455,114 @@ void main() {
       await tester.tap(find.text('Mở cài đặt ứng dụng'));
       expect(gateway.openSettingsCount, 1);
     });
+  });
+
+  testWidgets('"Báo" uses the newest fix, not the last accurate one', (tester) async {
+    _phoneViewport(tester);
+    await _loadAppFont(tester);
+    var now = DateTime.utc(2026, 12, 25, 3);
+    const env = StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
+    final contributions = _repo(_acceptingServer());
+    final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    final offlineRoutes = RouteSyncService(api: StreetEyeApi(), cache: HazardCacheRepository(db: localDb));
+    final permissions = LocationPermissionController();
+    final landmarkCard = LandmarkCardController();
+    final gps = StreamController<Position>.broadcast();
+    final location = LocationService(openStream: (_) => gps.stream);
+    final controller = NavigationController(
+      env: env,
+      routePlanner: OsrmRoutePlannerService(osrmBaseUrl: env.osrmBaseUrl, useMockOnly: true),
+      catalogAdapter: MockStreetEyeCatalogAdapter(simulatedDelay: Duration.zero),
+      offlineRoutes: offlineRoutes,
+      geofenceEngine: GeofenceEngine(),
+      locationService: location,
+      audioService: _SilentAudio(),
+      tripSensors: TripSensorService(db: localDb, openSensor: () => const Stream.empty()),
+      contributions: contributions,
+      permissionController: permissions,
+      landmarkCardController: landmarkCard,
+      now: () => now,
+    );
+    addTearDown(() {
+      controller.dispose();
+      landmarkCard.dispose();
+      permissions.dispose();
+      offlineRoutes.dispose();
+      gps.close();
+    });
+
+    Future<void> fix(double latitude, double accuracy) async {
+      now = now.add(const Duration(seconds: 1));
+      gps.add(Position(
+        latitude: latitude,
+        longitude: 106.6580,
+        timestamp: now,
+        accuracy: accuracy,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 0,
+        headingAccuracy: 5,
+        speed: 5,
+        speedAccuracy: 1,
+      ));
+      await tester.idle(); // deliver the fix before drawing the frame
+      await tester.pump();
+    }
+
+    Future<void> tapReport() async {
+      await tester.tap(find.text('Báo'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await controller.selectDestination(StreetEyePilotData.presets.first);
+    await controller.startNavigation(allowWithoutGps: true);
+    await location.start();
+    await tester.pumpWidget(MaterialApp(
+      theme: StreetEyeTheme.light(),
+      home: Scaffold(
+        body: ActiveNavigationScreen(
+          controller: controller,
+          p2Hooks: buildReportHooks(controller),
+          disableNetworkTiles: true,
+        ),
+      ),
+    ));
+
+    // Accurate at first, then 250 m further on with only 30 m accuracy.
+    await fix(10.7682, 6);
+    await fix(10.77045, 30);
+    expect(controller.currentPosition!.latitude, 10.7682, reason: 'guidance ignores the weak fix');
+    await tapReport();
+    expect(find.text('GPS yếu · Vị trí có thể lệch 30 m.'), findsOneWidget);
+    await tester.tap(find.text('Lưu tạm trên máy'));
+    await _waitUntil(tester, () => contributions.pendingBumps.isNotEmpty);
+    expect(contributions.pendingBumps.single.latitude, 10.77045);
+    expect(contributions.pendingBumps.single.accuracyM, 30);
+    expect(contributions.pendingBumps.single.tripId, controller.activeTripId);
+    expect(contributions.items, isEmpty, reason: 'nothing is sent while GPS is weak');
+    // Let the sheet close and its toast disappear.
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // Good GPS again: the normal sheet opens.
+    await fix(10.7706, 6);
+    await tapReport();
+    expect(find.text('Bạn thấy gì?'), findsOneWidget);
+    await tester.tap(find.text('Huỷ báo cáo'));
+    await tester.pumpAndSettle();
+
+    // No fix for 20 s, for example in a tunnel: 6 m + 20 s at 30 km/h.
+    now = now.add(const Duration(seconds: 20));
+    await tapReport();
+    expect(find.text('GPS yếu · Vị trí có thể lệch 173 m.'), findsOneWidget);
+    await tester.tap(find.text('Huỷ báo cáo'));
+    await tester.pumpAndSettle();
+    expect(contributions.items, isEmpty);
+
+    unawaited(location.stop());
+    await tester.pump();
   });
 
   testWidgets('report hooks replace the starter widgets inside active navigation', (tester) async {

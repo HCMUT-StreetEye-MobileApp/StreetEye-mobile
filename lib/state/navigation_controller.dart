@@ -69,7 +69,9 @@ class NavigationController extends ChangeNotifier {
     this.preferences,
     this.tripHistory,
     LandmarkPhotoEnrichmentService? photoEnricher,
-  }) : _photoEnricher = photoEnricher ?? LandmarkPhotoEnrichmentService() {
+    DateTime Function()? now,
+  })  : _photoEnricher = photoEnricher ?? LandmarkPhotoEnrichmentService(),
+        _now = now ?? DateTime.now {
     if (preferences != null) {
       _audioEnabled = preferences!.voiceAlertsEnabled;
       _hazardAlertsEnabled = preferences!.hazardAlertsEnabled;
@@ -93,6 +95,7 @@ class NavigationController extends ChangeNotifier {
   final AppPreferences? preferences;
   final TripHistoryStore? tripHistory;
   final LandmarkPhotoEnrichmentService _photoEnricher;
+  final DateTime Function() _now;
 
   P1NavigationPhase _phase = P1NavigationPhase.explore;
   bool _disposed = false;
@@ -113,6 +116,8 @@ class NavigationController extends ChangeNotifier {
 
   // Live GPS & Camera state
   Position? _currentPosition;
+  Position? _latestFix;
+  DateTime? _latestFixAt;
   GeoPoint _userLocation = StreetEyePilotData.defaultQ10Origin;
   double _userHeadingDeg = 0;
   bool _hasRealGpsFix = false;
@@ -176,6 +181,17 @@ class NavigationController extends ChangeNotifier {
   bool get isResolvingTappedPlace => _isResolvingTappedPlace;
 
   Position? get currentPosition => _currentPosition;
+
+  /// Newest fix from the device, even one too inaccurate for guidance.
+  Position? get latestFix => _latestFix;
+
+  /// Time since [latestFix] arrived; null before the first fix. Also null on web,
+  /// whose stream stays silent while standing still, so silence is not lost GPS.
+  Duration? get latestFixAge {
+    final at = _latestFixAt;
+    return at == null || kIsWeb ? null : _now().difference(at);
+  }
+
   GeoPoint get userLocation => _userLocation;
   double get userHeadingDeg => _userHeadingDeg;
   bool get hasRealGpsFix => _hasRealGpsFix;
@@ -365,6 +381,7 @@ class NavigationController extends ChangeNotifier {
       if (_disposed) return false;
 
       _currentPosition = pos;
+      _rememberFix(pos);
       _userLocation = GeoPoint(latitude: pos.latitude, longitude: pos.longitude);
       if (pos.heading.isFinite && pos.heading >= 0) {
         _userHeadingDeg = pos.heading;
@@ -443,12 +460,19 @@ class NavigationController extends ChangeNotifier {
       _isGpsWeak = weak;
       _notify();
     };
+    locationService.onRawFix = _rememberFix;
     locationService.onPosition = _handleGpsPosition;
+  }
+
+  void _rememberFix(Position pos) {
+    _latestFix = pos;
+    _latestFixAt = _now();
   }
 
   void _handleGpsPosition(Position pos) {
     if (_disposed) return;
     _currentPosition = pos;
+    _rememberFix(pos);
     _userLocation = GeoPoint(latitude: pos.latitude, longitude: pos.longitude);
     _hasRealGpsFix = true;
     if (pos.heading.isFinite && pos.heading >= 0) {

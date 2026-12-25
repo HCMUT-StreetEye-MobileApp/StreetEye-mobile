@@ -291,7 +291,7 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
   /// When combined with offline and/or an expired session, all active issues are
   /// summarized in one calm status card.
   Widget _buildWeakGpsOverlay() {
-    final accM = _c.capturedAccuracyM?.round() ?? 0;
+    final accM = _c.capturedAccuracyM?.round();
     final offline = _c.isOffline;
     final expired = _c.isSessionExpired;
     final hasCombinedIssues = offline || expired;
@@ -325,13 +325,17 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
               if (hasCombinedIssues)
                 TripStatus(
                   type: TripStatusType.warning,
-                  title: 'GPS yếu · Có thể lệch $accM m',
+                  title: accM == null
+                      ? 'GPS yếu · Vị trí chưa chính xác'
+                      : 'GPS yếu · Có thể lệch $accM m',
                   detail: statusDetail,
                 )
               else
                 AppBanner(
                   type: AppBannerType.warning,
-                  message: 'GPS yếu · Vị trí có thể lệch $accM m.',
+                  message: accM == null
+                      ? 'GPS yếu · Vị trí chưa chính xác.'
+                      : 'GPS yếu · Vị trí có thể lệch $accM m.',
                 ),
               const SizedBox(height: 18),
               Text(

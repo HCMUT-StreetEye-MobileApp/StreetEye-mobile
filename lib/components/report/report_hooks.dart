@@ -168,7 +168,7 @@ Future<void> _openQuickReport(
   // Only a real GPS fix goes into a report. Dev simulation (QA only) has no
   // Position, so it falls back to the simulated rider location.
   final QuickReportFix? fix = position != null
-      ? QuickReportFix.fromPosition(position)
+      ? QuickReportFix.fromPosition(position, age: c.latestFixAge ?? Duration.zero)
       : (c.env.devSimulationEnabled
           ? QuickReportFix(latitude: c.userLocation.latitude, longitude: c.userLocation.longitude)
           : null);
@@ -180,6 +180,7 @@ Future<void> _openQuickReport(
       fix: fix,
       dataMode: dataMode,
       isOffline: c.isEffectivelyOffline,
+      gpsSignalWeak: c.isGpsWeak,
       isSessionExpired: c.contributions.waitingForLogin,
       tripId: c.activeTripId,
     ),

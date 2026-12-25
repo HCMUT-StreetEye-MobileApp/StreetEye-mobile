@@ -70,7 +70,7 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
     final c = widget.controller;
     final hook = widget.p2Hooks.onQuickFlagPressed;
     if (hook != null) {
-      hook(context, c.currentPosition, c.env.dataMode);
+      hook(context, c.latestFix, c.env.dataMode);
       return;
     }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../services/contributions/contribution.dart';
@@ -29,13 +30,27 @@ class QuickReportFix {
     this.speedKmh,
   });
 
-  factory QuickReportFix.fromPosition(Position pos) => QuickReportFix(
-        latitude: pos.latitude,
-        longitude: pos.longitude,
-        accuracyM: pos.accuracy,
-        headingDeg: pos.heading,
-        speedKmh: pos.speed.isFinite && pos.speed >= 0 ? pos.speed * 3.6 : null,
-      );
+  /// [age] is how long ago [pos] arrived. Once the signal is lost, the rider has
+  /// moved on, so the accuracy grows by the distance they may have covered.
+  factory QuickReportFix.fromPosition(Position pos, {Duration age = Duration.zero}) {
+    final speed = pos.speed.isFinite && pos.speed >= 0 ? pos.speed : null;
+    final driftM = age < signalLostAfter
+        ? 0.0
+        : math.max(speed ?? 0, _cityRidingMps) * age.inMilliseconds / 1000;
+    return QuickReportFix(
+      latitude: pos.latitude,
+      longitude: pos.longitude,
+      accuracyM: pos.accuracy + driftM,
+      headingDeg: pos.heading,
+      speedKmh: speed == null ? null : speed * 3.6,
+    );
+  }
+
+  /// No fix for this long means the GPS signal is lost.
+  static const signalLostAfter = Duration(seconds: 10);
+
+  /// 30 km/h.
+  static const _cityRidingMps = 30 / 3.6;
 
   final double latitude;
   final double longitude;
@@ -47,7 +62,7 @@ class QuickReportFix {
 /// Manages one 1-Tap Quick Flag interaction (TASK-07).
 ///
 /// - Captures `client_event_id`, timestamp, and position the instant the sheet opens.
-/// - Weak GPS (> 25 m) offers a local draft for post-ride review instead of sending a noisy coordinate.
+/// - Weak or lost GPS (> 25 m) offers a local draft for post-ride review instead of sending a noisy coordinate.
 /// - Canceling produces 0 queued reports.
 /// - Choosing near the 4-second deadline races atomically with the timeout,
 ///   creating at most 1 outbox item.
@@ -63,6 +78,7 @@ class QuickReportController extends ChangeNotifier {
     required this._dataMode,
     this._countdown = const Duration(seconds: 4),
     this.isOffline = false,
+    this.gpsSignalWeak = false,
     bool? isSessionExpired,
     this.tripId,
     String? eventId,
@@ -88,6 +104,9 @@ class QuickReportController extends ChangeNotifier {
 
   /// True when the rider is offline while opening the sheet.
   final bool isOffline;
+
+  /// True when navigation reports weak GPS, whatever accuracy the fix claims.
+  final bool gpsSignalWeak;
 
   /// Active trip ID so weak-GPS drafts only appear under the trip where they occurred.
   final String? tripId;
@@ -119,7 +138,8 @@ class QuickReportController extends ChangeNotifier {
   bool get hasValidLocation => capturedFix != null;
   double? get capturedAccuracyM => capturedFix?.accuracyM;
   bool get isWeakGps =>
-      capturedFix?.accuracyM != null && capturedFix!.accuracyM! > weakGpsAccuracyMeters;
+      hasValidLocation &&
+      (gpsSignalWeak || (capturedAccuracyM ?? 0) > weakGpsAccuracyMeters);
   int get queuedCount => _repository.count(OutboxStatus.queued);
 
   /// While [QuickReportPhase.waitingNetwork]: the rider is online but the
