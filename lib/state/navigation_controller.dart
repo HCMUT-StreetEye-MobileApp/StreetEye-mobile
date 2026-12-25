@@ -208,6 +208,7 @@ class NavigationController extends ChangeNotifier {
   bool get isFollowingUser => _isFollowingUser;
   bool get audioEnabled => _audioEnabled;
   bool get hazardAlertsEnabled => _hazardAlertsEnabled;
+  String? get activeTripId => _activeTripId;
   bool get isGpsWeak => _isGpsWeak;
   bool get isSimulatedOffline => _isSimulatedOffline;
   bool get isTrackingGps => _isTrackingGps;

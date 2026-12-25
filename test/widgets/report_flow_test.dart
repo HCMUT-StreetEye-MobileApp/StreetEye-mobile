@@ -68,6 +68,19 @@ class _FakeGateway implements LocationPermissionGateway {
 /// Server that accepts every report and verification with a matching receipt.
 MockClient _acceptingServer() => MockClient((req) async {
       final id = (jsonDecode(req.body) as Map)['client_event_id'];
+      if (req.url.path.endsWith('/verifications')) {
+        return http.Response(
+          jsonEncode({
+            'verification_id': 'v-$id',
+            'client_event_id': id,
+            'accepted': true,
+            'eligibility': 'eligible',
+            'eligible_for_score': true,
+            'reason_codes': <String>[],
+          }),
+          201,
+        );
+      }
       return http.Response(
         jsonEncode({
           'report_id': 'r-$id',

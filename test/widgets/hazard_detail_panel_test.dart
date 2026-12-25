@@ -44,6 +44,9 @@ MockClient _acceptingClient([void Function(http.Request)? onRequest]) => MockCli
           'verification_id': 'v-$id',
           'client_event_id': id,
           'accepted': true,
+          'eligibility': 'eligible',
+          'eligible_for_score': true,
+          'reason_codes': <String>[],
         }),
         201,
       );
@@ -318,7 +321,14 @@ void main() {
           if (!online) throw const SocketException('offline');
           final id = (jsonDecode(req.body) as Map)['client_event_id'];
           return http.Response(
-            jsonEncode({'verification_id': 'v-$id', 'client_event_id': id, 'accepted': true}),
+            jsonEncode({
+              'verification_id': 'v-$id',
+              'client_event_id': id,
+              'accepted': true,
+              'eligibility': 'eligible',
+              'eligible_for_score': true,
+              'reason_codes': <String>[],
+            }),
             201,
           );
         }),
@@ -398,6 +408,39 @@ void main() {
 
       expect(find.textContaining('Chưa gửi được phiếu'), findsOneWidget);
       expect(find.text('Vẫn còn'), findsOneWidget);
+    });
+
+    testWidgets('uncounted TOO_FAR verification receipt explains reason instead of saying recorded',
+        (tester) async {
+      _viewport(tester);
+      final tooFarClient = MockClient((req) async {
+        final id = (jsonDecode(req.body) as Map)['client_event_id'];
+        return http.Response(
+          jsonEncode({
+            'verification_id': 'v-$id',
+            'client_event_id': id,
+            'accepted': true,
+            'eligibility': 'ineligible',
+            'eligible_for_score': false,
+            'reason_codes': ['TOO_FAR'],
+          }),
+          201,
+        );
+      });
+      final repo = _repo(tooFarClient);
+      final hazard = _makeHazard(id: 'hz-vote-far');
+
+      await _pumpPanel(tester, hazard: hazard, repo: repo);
+      await tester.tap(find.text('Vẫn còn'));
+      await _waitUntil(
+        tester,
+        () => find.text('Phiếu không được tính').evaluate().isNotEmpty,
+      );
+
+      expect(find.text('Đã ghi nhận phiếu của bạn'), findsNothing);
+      expect(find.text('Lý do: đang ở quá xa điểm này.'), findsOneWidget);
+      expect(find.text('Phiếu trước không được tính: đang ở quá xa điểm này.'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
     });
   });
 }

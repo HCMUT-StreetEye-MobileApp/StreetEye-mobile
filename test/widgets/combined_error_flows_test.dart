@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -8,6 +9,8 @@ import 'package:streeteye_test/components/navigation/route_status_banner.dart';
 import 'package:streeteye_test/components/navigation/turn_landmark_card.dart';
 import 'package:streeteye_test/components/report/quick_report_controller.dart';
 import 'package:streeteye_test/components/report/quick_report_sheet.dart';
+import 'package:streeteye_test/models/p1_route_models.dart';
+import 'package:streeteye_test/screens/post_ride_review_screen.dart';
 import 'package:streeteye_test/screens/saved_report_review_screen.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
@@ -86,10 +89,21 @@ void main() {
     expect(find.textContaining('Tín hiệu GPS yếu'), findsNothing);
   });
 
-  testWidgets('navigation banners show recovered GPS with saved local draft when expired', (tester) async {
+  testWidgets('navigation banners keep turn guidance and show both expired reload and saved draft', (tester) async {
     _viewport(tester);
     final landmark = LandmarkCardController();
     addTearDown(landmark.dispose);
+    var reloaded = 0;
+
+    const maneuver = RouteManeuver(
+      maneuverId: 'm1',
+      approachBearing: 0,
+      exitBearing: 90,
+      instructionVi: 'Rẽ phải vào Tô Hiến Thành',
+      location: GeoPoint(latitude: 10.77, longitude: 106.66),
+      distanceFromStartMeters: 120,
+      roadName: 'Tô Hiến Thành',
+    );
 
     await tester.pumpWidget(MaterialApp(
       theme: StreetEyeTheme.light(),
@@ -98,14 +112,17 @@ void main() {
           children: [
             TurnLandmarkBanner(
               controller: landmark,
+              fallbackManeuver: maneuver,
+              fallbackDistanceMeters: 80,
               isGpsWeak: false,
               isDataExpiredOffline: true,
             ),
-            const RouteStatusBanner(
+            RouteStatusBanner(
               routeDataStatus: RouteDataStatus.expired,
               isGpsWeak: false,
               isRefreshing: false,
               hasSavedDraft: true,
+              onRetryRefresh: () => reloaded++,
             ),
           ],
         ),
@@ -113,10 +130,13 @@ void main() {
     ));
     await tester.pump();
 
-    expect(find.text('Đã có GPS'), findsOneWidget);
+    expect(find.text('80 m'), findsOneWidget);
+    expect(find.text('Rẽ phải vào Tô Hiến Thành'), findsOneWidget);
     expect(find.text('Mất mạng · Dữ liệu hết hạn'), findsOneWidget);
+    expect(find.text('Dữ liệu tuyến đã hết hạn · tạm ngừng cảnh báo tự động'), findsOneWidget);
     expect(find.text('Đã lưu trên máy · Chưa gửi'), findsOneWidget);
-    expect(find.text('Kết thúc chuyến đi để xem lại và xác nhận vị trí.'), findsOneWidget);
+    await tester.tap(find.text('Tải lại'));
+    expect(reloaded, 1);
   });
 
   testWidgets('weak-GPS quick report sheet merges offline and expired-session notice and saves locally', (tester) async {
@@ -200,11 +220,18 @@ void main() {
           reloginCalled++;
           return true;
         },
+        onBackToMap: () {},
+        disableNetworkTiles: true,
         now: () => DateTime.utc(2026, 12, 25, 3),
         initialStage: SavedReportStage.offline,
       ),
     ));
     await tester.pump();
+
+    // Real map widget centered on saved draft coordinates.
+    final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
+    expect(map.options.initialCenter.latitude, closeTo(draft.latitude, 0.0001));
+    expect(map.options.initialCenter.longitude, closeTo(draft.longitude, 0.0001));
 
     // Still offline state.
     expect(find.text('Vẫn mất mạng'), findsOneWidget);
@@ -278,6 +305,7 @@ void main() {
         streetLabel: 'Tô Hiến Thành',
         isOnlineOverride: true,
         isSessionExpiredOverride: false,
+        disableNetworkTiles: true,
         now: () => DateTime.utc(2026, 12, 25, 3),
       ),
     ));
@@ -292,5 +320,142 @@ void main() {
     await tester.tap(find.text('Mở lại báo cáo'));
     await tester.pumpAndSettle();
     expect(find.text('Kiểm tra vị trí'), findsOneWidget);
+  });
+
+  testWidgets('queued draft locks hazard type, says auto-send when deferred, and uses back label when no map callback', (tester) async {
+    _viewport(tester);
+    final sentTypes = <String>[];
+    var failFirst = true;
+    final repo = ContributionRepository(
+      api: StreetEyeApi(
+        baseUrl: 'https://api.test',
+        client: MockClient((req) async {
+          final body = jsonDecode(req.body) as Map;
+          if (failFirst) {
+            failFirst = false;
+            return http.Response('{"error":{"code":"SERVICE_UNAVAILABLE"}}', 503);
+          }
+          sentTypes.add(body['hazard_type'] as String);
+          return http.Response(
+            jsonEncode({
+              'report_id': 'rep-locked',
+              'client_event_id': body['client_event_id'],
+              'accepted': true,
+              'eligibility': 'eligible',
+              'reason_codes': <String>[],
+              'eligible_for_alert': true,
+            }),
+            201,
+          );
+        }),
+      ),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
+      sessions: _Session(),
+    );
+    final draft = BumpCandidate(
+      id: 'draft-lock-1',
+      observedAt: DateTime.utc(2026, 12, 25, 2, 54),
+      latitude: 10.77210,
+      longitude: 106.65980,
+      accuracyM: 20,
+      headingDeg: null,
+      speedKmh: null,
+      peakG: 0,
+      source: BumpSource.manualDraft,
+    );
+    await tester.runAsync(() async {
+      await repo.start();
+      await repo.recordBump(draft, tripId: 'trip-a');
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      theme: StreetEyeTheme.light(),
+      home: SavedReportReviewScreen(
+        draft: draft,
+        contributions: repo,
+        streetLabel: 'Tô Hiến Thành',
+        initialHazardType: HazardType.pothole,
+        isOnlineOverride: true,
+        isSessionExpiredOverride: false,
+        disableNetworkTiles: true,
+        now: () => DateTime.utc(2026, 12, 25, 3),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // First send hits 503 -> item is now frozen in outbox as pothole.
+    await tester.tap(find.text('Xác nhận và gửi'));
+    await _waitUntil(tester, () => repo.items.isNotEmpty && !repo.isSending && find.text('Để sau').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+
+    // Deferring a queued item must state it will auto-send, not "Chưa gửi báo cáo".
+    await tester.tap(find.text('Để sau'));
+    await tester.pumpAndSettle();
+    expect(find.text('Đang chờ gửi'), findsOneWidget);
+    expect(find.text('Đã xếp hàng · chờ máy chủ'), findsOneWidget);
+
+    // Reopening shows locked type and cannot switch to flood.
+    await tester.tap(find.text('Mở lại báo cáo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Loại đã chốt: Ổ gà'), findsOneWidget);
+    await tester.tap(find.text('Ngập nước'));
+    await tester.pump();
+
+    await tester.tap(find.text('Thử gửi lại'));
+    await _waitUntil(
+      tester,
+      () => sentTypes.length == 1 && find.text('Báo cáo đã gửi').evaluate().isNotEmpty,
+    );
+    await tester.pumpAndSettle();
+    expect(sentTypes, ['pothole']);
+    // No onBackToMap callback supplied -> button honestly says "Quay lại".
+    expect(find.text('Quay lại'), findsOneWidget);
+    expect(find.text('Về bản đồ'), findsNothing);
+    repo.dispose();
+  });
+
+  testWidgets('weak-GPS draft saved during trip A only appears in trip A review', (tester) async {
+    _viewport(tester);
+    final repo = ContributionRepository(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async => http.Response('{}', 503))),
+      db: LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      connectivity: const Stream.empty(),
+      sessions: _Session(),
+    );
+    addTearDown(repo.dispose);
+
+    await tester.runAsync(() async {
+      await repo.start();
+      final qrc = QuickReportController(
+        repository: repo,
+        fix: const QuickReportFix(latitude: 10.77, longitude: 106.66, accuracyM: 48),
+        dataMode: 'demo',
+        tripId: 'trip-a',
+        eventId: 'draft-trip-a',
+      );
+      await qrc.saveDraft();
+      qrc.dispose();
+    });
+
+    expect(repo.pendingBumps.single.tripId, 'trip-a');
+
+    await tester.pumpWidget(MaterialApp(
+      theme: StreetEyeTheme.light(),
+      home: PostRideReviewScreen(contributions: repo, tripId: 'trip-b'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('GPS yếu'), findsNothing);
+
+    await tester.pumpWidget(MaterialApp(
+      key: const ValueKey('trip-a'),
+      theme: StreetEyeTheme.light(),
+      home: PostRideReviewScreen(contributions: repo, tripId: 'trip-a'),
+    ));
+    await _waitUntil(
+      tester,
+      () => find.text('Chưa gửi vì GPS yếu. Vị trí có thể lệch 48 m.').evaluate().isNotEmpty,
+    );
+    expect(find.text('Chưa gửi vì GPS yếu. Vị trí có thể lệch 48 m.'), findsOneWidget);
   });
 }

@@ -63,6 +63,7 @@ class BumpCandidate {
     required this.speedKmh,
     required this.peakG,
     this.source = BumpSource.sensor,
+    this.tripId,
   });
 
   factory BumpCandidate.fromRow(Map<String, Object?> row) => BumpCandidate(
@@ -75,6 +76,7 @@ class BumpCandidate {
         speedKmh: row['speed_kmh'] as double?,
         peakG: row['peak_accel_g'] as double,
         source: BumpSource.fromDb(row['source'] as String?),
+        tripId: row['trip_id'] as String?,
       );
 
   /// Also the client_event_id once confirmed.
@@ -92,6 +94,9 @@ class BumpCandidate {
   /// Distinguishes accelerometer bumps from weak-GPS quick-report drafts.
   final BumpSource source;
 
+  /// Trip identifier recorded with this bump/draft when loaded from `bump_events`.
+  final String? tripId;
+
   bool get isManualDraft => source == BumpSource.manualDraft;
 
   Map<String, Object?> toRow() => {
@@ -104,6 +109,7 @@ class BumpCandidate {
         'speed_kmh': speedKmh,
         'peak_accel_g': peakG,
         'source': source.dbValue,
+        'trip_id': ?tripId,
       };
 }
 

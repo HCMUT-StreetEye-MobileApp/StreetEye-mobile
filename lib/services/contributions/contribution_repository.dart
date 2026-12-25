@@ -113,11 +113,10 @@ class ContributionRepository extends ChangeNotifier {
     await _reload();
   }
 
-  /// Returns `bump_events` rows scoped to [tripId] (plus manual drafts when
-  /// [includeManualDrafts] is true).
+  /// Returns `bump_events` rows scoped to [tripId].
   Future<List<BumpCandidate>> bumpsForTrip(
     String tripId, {
-    bool includeManualDrafts = true,
+    bool includeManualDrafts = false,
   }) async {
     final db = await _db.database;
     final rows = includeManualDrafts

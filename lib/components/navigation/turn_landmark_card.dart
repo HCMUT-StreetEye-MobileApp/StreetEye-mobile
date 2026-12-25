@@ -72,44 +72,39 @@ class TurnLandmarkBanner extends StatelessWidget {
         final state = controller.state;
         final activeCue = state.activeCue;
         final showCombinedGpsWeak = isGpsWeak;
-        final showRecoveredExpired = !isGpsWeak && isDataExpiredOffline;
+        final showExpiredNote = !isGpsWeak && isDataExpiredOffline;
         final isLandmarkVisible =
-            !showCombinedGpsWeak && !showRecoveredExpired && state.isVisible && activeCue != null;
+            !showCombinedGpsWeak && !showExpiredNote && state.isVisible && activeCue != null;
 
         final direction = isLandmarkVisible
             ? activeCue.direction
             : (fallbackManeuver?.direction ?? TurnDirection.straight);
 
-        final headerIcon = showCombinedGpsWeak
-            ? Icons.gps_off_rounded
-            : (showRecoveredExpired ? Icons.gps_fixed_rounded : iconForDirection(direction));
+        final headerIcon =
+            showCombinedGpsWeak ? Icons.gps_off_rounded : iconForDirection(direction);
 
         final headlineDistance = showCombinedGpsWeak
             ? 'GPS yếu'
-            : (showRecoveredExpired
-                ? 'Đã có GPS'
-                : (isLandmarkVisible
-                    ? formatDistance(state.distanceMeters)
-                    : (fallbackDistanceMeters != null
-                        ? formatDistance(fallbackDistanceMeters)
-                        : (fallbackManeuver != null
-                            ? formatDistance(fallbackManeuver!.distanceFromStartMeters > 0
-                                ? fallbackManeuver!.distanceFromStartMeters
-                                : null)
-                            : 'Đang dẫn đường'))));
+            : (isLandmarkVisible
+                ? formatDistance(state.distanceMeters)
+                : (fallbackDistanceMeters != null
+                    ? formatDistance(fallbackDistanceMeters)
+                    : (fallbackManeuver != null
+                        ? formatDistance(fallbackManeuver!.distanceFromStartMeters > 0
+                            ? fallbackManeuver!.distanceFromStartMeters
+                            : null)
+                        : 'Đang dẫn đường')));
 
         final primaryInstruction = showCombinedGpsWeak
             ? 'Dừng nhắc rẽ và cảnh báo'
-            : (showRecoveredExpired
-                ? 'Mất mạng · Dữ liệu hết hạn'
-                : (isLandmarkVisible
-                    ? (activeCue.roadName != null
-                        ? '${direction.labelVi} vào ${activeCue.roadName}'
-                        : activeCue.instructionVi)
-                    : (fallbackManeuver?.instructionVi ??
-                        (destinationName != null
-                            ? 'Tiếp tục hướng tới $destinationName'
-                            : 'Đi thẳng theo tuyến đã chọn'))));
+            : (isLandmarkVisible
+                ? (activeCue.roadName != null
+                    ? '${direction.labelVi} vào ${activeCue.roadName}'
+                    : activeCue.instructionVi)
+                : (fallbackManeuver?.instructionVi ??
+                    (destinationName != null
+                        ? 'Tiếp tục hướng tới $destinationName'
+                        : 'Đi thẳng theo tuyến đã chọn')));
 
         return Container(
           width: double.infinity,
@@ -159,6 +154,18 @@ class TurnLandmarkBanner extends StatelessWidget {
                                 fontWeight: FontWeight.w400,
                               ),
                             ),
+                            if (showExpiredNote) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Mất mạng · Dữ liệu hết hạn',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: StreetEyeTypography.caption.copyWith(
+                                  color: StreetEyeColors.warningBg,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

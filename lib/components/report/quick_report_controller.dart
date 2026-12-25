@@ -64,6 +64,7 @@ class QuickReportController extends ChangeNotifier {
     this._countdown = const Duration(seconds: 4),
     this.isOffline = false,
     bool? isSessionExpired,
+    this.tripId,
     String? eventId,
     DateTime Function()? now,
   })  : _isSessionExpiredOverride = isSessionExpired,
@@ -87,6 +88,9 @@ class QuickReportController extends ChangeNotifier {
 
   /// True when the rider is offline while opening the sheet.
   final bool isOffline;
+
+  /// Active trip ID so weak-GPS drafts only appear under the trip where they occurred.
+  final String? tripId;
 
   /// True when the session expired (either supplied by the host or flagged by the outbox).
   bool get isSessionExpired => _isSessionExpiredOverride ?? _repository.waitingForLogin;
@@ -169,7 +173,9 @@ class QuickReportController extends ChangeNotifier {
         speedKmh: fix.speedKmh,
         peakG: 0,
         source: BumpSource.manualDraft,
+        tripId: tripId ?? ContributionRepository.manualTripId,
       ),
+      tripId: tripId ?? ContributionRepository.manualTripId,
     );
     _phase = QuickReportPhase.savedDraft;
     _changed();
