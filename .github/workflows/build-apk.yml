@@ -17,6 +17,8 @@ jobs:
       STREETEYE_API: ${{ secrets.STREETEYE_API }}
       STREETEYE_SUPABASE_URL: ${{ secrets.STREETEYE_SUPABASE_URL }}
       STREETEYE_SUPABASE_ANON_KEY: ${{ secrets.STREETEYE_SUPABASE_ANON_KEY }}
+      # Optional and public. While it is not set, the app has no Google button.
+      STREETEYE_GOOGLE_WEB_CLIENT_ID: ${{ vars.STREETEYE_GOOGLE_WEB_CLIENT_ID }}
     steps:
       - name: Check that the repository secrets are set
         env:
@@ -58,7 +60,8 @@ jobs:
           flutter build apk --release \
             --dart-define=STREETEYE_API="$STREETEYE_API" \
             --dart-define=STREETEYE_SUPABASE_URL="$STREETEYE_SUPABASE_URL" \
-            --dart-define=STREETEYE_SUPABASE_ANON_KEY="$STREETEYE_SUPABASE_ANON_KEY"
+            --dart-define=STREETEYE_SUPABASE_ANON_KEY="$STREETEYE_SUPABASE_ANON_KEY" \
+            --dart-define=STREETEYE_GOOGLE_WEB_CLIENT_ID="$STREETEYE_GOOGLE_WEB_CLIENT_ID"
           mv build/app/outputs/flutter-apk/app-release.apk "streeteye-${GITHUB_SHA::7}.apk"
 
       - uses: actions/upload-artifact@v7

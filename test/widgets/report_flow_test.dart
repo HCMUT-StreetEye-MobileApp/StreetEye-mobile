@@ -252,6 +252,7 @@ void main() {
 
       expect(find.text('Máy chủ đang bận'), findsOneWidget);
       expect(find.text('Đang chờ mạng để gửi'), findsNothing);
+      expect(find.textContaining('mã'), findsNothing, reason: 'riders do not need the ID');
       expect(repo.items.single.status, OutboxStatus.queued, reason: 'kept for the automatic retry');
 
       await tester.tap(find.text('Về dẫn đường'));
@@ -336,6 +337,7 @@ void main() {
       await tester.tap(find.text('Là ổ gà').first);
       await _waitUntil(tester, () => repo.items.any((i) => i.id == 'b1' && i.status == OutboxStatus.sent));
       expect(find.textContaining('Server đã nhận (chờ duyệt)'), findsOneWidget);
+      expect(find.textContaining('mã'), findsNothing, reason: 'riders do not need the ID');
 
       await tester.tap(find.text('Bỏ qua').last);
       await _waitUntil(tester, () => repo.pendingBumps.isEmpty);

@@ -96,6 +96,8 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
         }
       }
       await widget.photoService?.refresh();
+    } on SessionUnavailableException {
+      // Offline: keep the last known statuses.
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
@@ -210,9 +212,9 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
         outboxItems.where((i) => i.isVerification && i.status == OutboxStatus.sent).length;
 
     final queuedCount = outboxItems.where((i) => i.status == OutboxStatus.queued).length +
-        photos.where((p) => p.status == EvidencePhotoStatus.queued || p.status == EvidencePhotoStatus.uploading).length;
+        photos.where(_isPhotoWaiting).length;
     final failedCount = outboxItems.where((i) => i.status == OutboxStatus.rejected).length +
-        photos.where((p) => p.status == EvidencePhotoStatus.failed).length;
+        photos.where(_isPhotoFailed).length;
 
     final filteredEntries = _buildEntries(outboxItems, photos);
 
@@ -324,9 +326,8 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
     for (final photo in photos) {
       final matchesFilter = switch (_filter) {
         _ContributionFilter.all => true,
-        _ContributionFilter.queued =>
-          photo.status == EvidencePhotoStatus.queued || photo.status == EvidencePhotoStatus.uploading,
-        _ContributionFilter.failed => photo.status == EvidencePhotoStatus.failed,
+        _ContributionFilter.queued => _isPhotoWaiting(photo),
+        _ContributionFilter.failed => _isPhotoFailed(photo),
       };
       if (!matchesFilter) continue;
       rows.add((photo.createdAt, _buildPhotoRow(photo)));
@@ -335,13 +336,40 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
     return [for (final r in rows) r.$2];
   }
 
+  PhotoHold? _holdOf(EvidencePhotoRecord photo) =>
+      widget.photoService?.holdOf(photo, currentUserId: widget.emailAuth?.currentUserId);
+
+  bool _isPhotoFailed(EvidencePhotoRecord photo) =>
+      photo.status == EvidencePhotoStatus.failed ||
+      _holdOf(photo) == PhotoHold.reportNotAccepted;
+
+  bool _isPhotoWaiting(EvidencePhotoRecord photo) =>
+      photo.status == EvidencePhotoStatus.uploading ||
+      (photo.status == EvidencePhotoStatus.queued && !_isPhotoFailed(photo));
+
+  HazardType _hazardTypeOf(OutboxItem item) {
+    final receipt = item.status == OutboxStatus.sent
+        ? ReportReceipt.tryParse(item.result, expectedClientEventId: item.id)
+        : null;
+    return _remoteStatuses[receipt?.reportId]?.hazardType ??
+        _parseHazardType(_decode(item.payload)['hazard_type']);
+  }
+
+  static (AppIcons, Color, String) _hazardLook(HazardType type) => switch (type) {
+        HazardType.pothole => (AppIcons.pothole, AppColors.hazardPothole, 'Ổ gà'),
+        HazardType.flood => (AppIcons.flood, AppColors.hazardFlood, 'Ngập nước'),
+        HazardType.roadwork =>
+          (AppIcons.construction, AppColors.hazardConstruction, 'Công trình'),
+        HazardType.unknown => (AppIcons.unknown, AppColors.hazardUnknown, 'Chưa rõ loại'),
+      };
+
   Widget _buildOutboxRow(OutboxItem item) {
     final body = _decode(item.payload);
     final receipt = !item.isVerification && item.status == OutboxStatus.sent
         ? ReportReceipt.tryParse(item.result, expectedClientEventId: item.id)
         : null;
     final remote = receipt != null ? _remoteStatuses[receipt.reportId] : null;
-    final hazardType = remote?.hazardType ?? _parseHazardType(body['hazard_type']);
+    final hazardType = _hazardTypeOf(item);
     final timeLabel = _formatDateTime(item.createdAt);
 
     final (icon, iconBg, title) = item.isVerification
@@ -352,13 +380,7 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
                 ? 'Xác thực · Đã hết'
                 : 'Xác thực · Vẫn còn',
           )
-        : switch (hazardType) {
-            HazardType.pothole => (AppIcons.pothole, AppColors.hazardPothole, 'Ổ gà'),
-            HazardType.flood => (AppIcons.flood, AppColors.hazardFlood, 'Ngập nước'),
-            HazardType.roadwork =>
-              (AppIcons.construction, AppColors.hazardConstruction, 'Công trình'),
-            HazardType.unknown => (AppIcons.unknown, AppColors.hazardUnknown, 'Chưa rõ loại'),
-          };
+        : _hazardLook(hazardType);
 
     final Widget pill = switch (item.status) {
       OutboxStatus.queued when widget.contributions.waitingForLogin => const AppPill(
@@ -473,9 +495,11 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
   }
 
   Widget _buildPhotoRow(EvidencePhotoRecord photo) {
-    final shortRef = photo.reportId != null
-        ? _short(photo.reportId!)
-        : _short(photo.reportEventId);
+    // Sent reports leave the phone after a day, their photos after a week.
+    final report = findOutboxItem(widget.contributions, photo.reportEventId);
+    final title = report == null
+        ? 'Ảnh báo cáo'
+        : 'Ảnh báo cáo · ${_hazardLook(_hazardTypeOf(report)).$3}';
     final timeLabel = _formatDateTime(photo.createdAt);
 
     final Widget pill = switch (photo.status) {
@@ -485,8 +509,19 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
           color: AppColors.statusPending,
           background: AppColors.statusPendingSoft,
         ),
-      EvidencePhotoStatus.queued => const AppPill(
-          label: 'Chờ gửi',
+      EvidencePhotoStatus.queued when _holdOf(photo) == PhotoHold.reportNotAccepted =>
+        const AppPill(
+          label: 'Báo cáo không gửi được',
+          icon: AppIcons.alert,
+          color: AppColors.statusActive,
+          background: AppColors.statusActiveSoft,
+        ),
+      EvidencePhotoStatus.queued => AppPill(
+          label: switch (_holdOf(photo)) {
+            PhotoHold.reportNotSent => 'Chờ báo cáo gửi trước',
+            PhotoHold.otherAccount => 'Của tài khoản khác',
+            _ => 'Chờ gửi',
+          },
           icon: AppIcons.clock,
           color: AppColors.textSecondary,
           background: AppColors.bgCanvas,
@@ -529,7 +564,7 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Ảnh cho $shortRef',
+                  title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
@@ -592,8 +627,6 @@ class _ContributionsScreenState extends State<ContributionsScreen> {
       return const {};
     }
   }
-
-  static String _short(String id) => id.length > 8 ? id.substring(0, 8) : id;
 }
 
 class _StatCard extends StatelessWidget {

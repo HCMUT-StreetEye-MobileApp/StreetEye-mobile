@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:streeteye_test/services/adapters/supabase_anon_session_provider.dart';
+import 'package:streeteye_test/services/auth/api_session.dart';
+import 'package:streeteye_test/services/auth/google_token_source.dart';
 
 class _MemoryTokenStore implements SessionTokenStore, SessionEmailStore {
   String? value;
@@ -38,6 +40,27 @@ class _MemoryTokenStore implements SessionTokenStore, SessionEmailStore {
     lastEmail = null;
   }
 }
+
+class _FakeGoogle implements GoogleTokenSource {
+  _FakeGoogle(this.email);
+
+  String? email;
+  int picks = 0;
+  int signOuts = 0;
+
+  @override
+  Future<GoogleIdentity?> pick() async {
+    picks++;
+    final picked = email;
+    return picked == null ? null : GoogleIdentity(email: picked, idToken: 'google-$picked');
+  }
+
+  @override
+  Future<void> signOut() async => signOuts++;
+}
+
+Matcher _unavailable({required bool serverBusy}) => throwsA(
+    isA<SessionUnavailableException>().having((e) => e.serverBusy, 'serverBusy', serverBusy));
 
 String _fakeJwt(String userId, {String? email, bool isAnonymous = true}) {
   String part(Object json) =>
@@ -178,7 +201,7 @@ void main() {
       tokenStore: store,
     );
 
-    expect(await provider.current(), isNull);
+    await expectLater(provider.current(), _unavailable(serverBusy: false));
     expect(signupCalls, 0);
     expect(store.deleteCount, 0);
     expect(store.value, 'rt-keep');
@@ -215,11 +238,28 @@ void main() {
       tokenStore: store,
     );
 
-    expect(await provider.current(), isNull);
-    expect(await provider.current(refresh: true), isNull);
+    await expectLater(provider.current(), _unavailable(serverBusy: true));
+    // Not JSON: usually a Wi-Fi login page, not Supabase.
+    await expectLater(provider.current(refresh: true), _unavailable(serverBusy: false));
     expect(signupCalls, 0);
     expect(store.deleteCount, 0);
     expect(store.value, 'rt-keep');
+  });
+
+  test('a first launch without a connection is not a refused sign-in', () async {
+    http.Response? reply;
+    final provider = SupabaseAnonSessionProvider(
+      supabaseUrl: supabaseUrl,
+      anonKey: anonKey,
+      client: MockClient((_) async => reply ?? (throw http.ClientException('offline'))),
+      tokenStore: _MemoryTokenStore(),
+    );
+
+    await expectLater(provider.current(), _unavailable(serverBusy: false));
+    reply = http.Response('{}', 429);
+    await expectLater(provider.current(), _unavailable(serverBusy: true));
+    reply = http.Response('{"error_code":"anonymous_provider_disabled"}', 422);
+    expect(await provider.current(), isNull);
   });
 
   test('concurrent current calls share one network request', () async {
@@ -435,35 +475,41 @@ void main() {
       expect((expiredCode as OtpVerifyError).kind, OtpVerifyErrorKind.expiredCode);
     });
 
-    test('refreshes expired anonymous token once when linking email returns 401',
-        () async {
-      final store = _MemoryTokenStore()..value = 'rt-old';
-      var putAttempts = 0;
+    for (final (name, rejection) in [
+      ('401', http.Response('unauthorized', 401)),
+      // What Supabase really answers for an expired access token.
+      ('403 bad_jwt', http.Response('{"code":403,"error_code":"bad_jwt","msg":"invalid JWT"}', 403)),
+    ]) {
+      test('refreshes expired anonymous token once when linking email returns $name',
+          () async {
+        final store = _MemoryTokenStore()..value = 'rt-old';
+        var putAttempts = 0;
 
-      final client = MockClient((req) async {
-        if (req.url.path == '/auth/v1/token') {
-          return _authResponse(userId: 'anon-1', refreshToken: 'rt-fresh');
-        }
-        if (req.url.path == '/auth/v1/user') {
-          putAttempts++;
-          if (putAttempts == 1) return http.Response('unauthorized', 401);
-          return http.Response('{}', 200);
-        }
-        fail('Unexpected request: ${req.url}');
+        final client = MockClient((req) async {
+          if (req.url.path == '/auth/v1/token') {
+            return _authResponse(userId: 'anon-1', refreshToken: 'rt-fresh');
+          }
+          if (req.url.path == '/auth/v1/user') {
+            putAttempts++;
+            if (putAttempts == 1) return rejection;
+            return http.Response('{}', 200);
+          }
+          fail('Unexpected request: ${req.url}');
+        });
+
+        final provider = SupabaseAnonSessionProvider(
+          supabaseUrl: supabaseUrl,
+          anonKey: anonKey,
+          client: client,
+          tokenStore: store,
+        );
+
+        final result = await provider.sendEmailCode('rider@example.com');
+        expect(result, isA<OtpSent>());
+        expect(putAttempts, 2);
+        expect(store.value, 'rt-fresh');
       });
-
-      final provider = SupabaseAnonSessionProvider(
-        supabaseUrl: supabaseUrl,
-        anonKey: anonKey,
-        client: client,
-        tokenStore: store,
-      );
-
-      final result = await provider.sendEmailCode('rider@example.com');
-      expect(result, isA<OtpSent>());
-      expect(putAttempts, 2);
-      expect(store.value, 'rt-fresh');
-    });
+    }
 
     test('invalid refresh token for an email account returns null instead of signing up anonymously',
         () async {
@@ -502,6 +548,138 @@ void main() {
       await provider.signOut();
       expect(store.lastEmail, isNull);
       expect(provider.isAnonymous, isTrue);
+    });
+  });
+
+  group('Google sign-in', () {
+    late _MemoryTokenStore store;
+    late _FakeGoogle google;
+    late List<({String? token, Map<String, dynamic> body})> grants;
+
+    /// Answers the id_token grants with [replies] in order, and refreshes
+    /// `rt-guest` to the guest and `rt-dead` to nothing.
+    SupabaseAnonSessionProvider open(List<http.Response> replies) => SupabaseAnonSessionProvider(
+          supabaseUrl: supabaseUrl,
+          anonKey: anonKey,
+          tokenStore: store,
+          google: google,
+          client: MockClient((req) async {
+            if (req.url.queryParameters['grant_type'] == 'id_token') {
+              grants.add((
+                token: req.headers['Authorization'],
+                body: jsonDecode(req.body) as Map<String, dynamic>,
+              ));
+              return replies.removeAt(0);
+            }
+            if (req.url.queryParameters['grant_type'] == 'refresh_token') {
+              return store.value == 'rt-dead'
+                  ? http.Response('{"error_code":"refresh_token_not_found"}', 400)
+                  : _authResponse(userId: 'guest-1', refreshToken: 'rt-guest');
+            }
+            fail('Unexpected request: ${req.url}');
+          }),
+        );
+
+    http.Response account(String userId, String email) => _authResponse(
+        userId: userId, refreshToken: 'rt-$userId', email: email, isAnonymous: false);
+
+    setUp(() {
+      store = _MemoryTokenStore()..value = 'rt-guest';
+      google = _FakeGoogle('rider@gmail.com');
+      grants = [];
+    });
+
+    test('adds the Google account to the guest, who keeps the same user', () async {
+      final provider = open([account('guest-1', 'rider@gmail.com')]);
+
+      final result = await provider.continueWithGoogle();
+
+      final verified = (result as GoogleSignedIn).verified;
+      expect(verified.session.userId, 'guest-1');
+      expect(verified.accountSwitched, isFalse);
+      expect(grants.single.token, startsWith('Bearer '));
+      expect(grants.single.body, {
+        'provider': 'google',
+        'id_token': 'google-rider@gmail.com',
+        'link_identity': true,
+      });
+      expect(provider.isAnonymous, isFalse);
+      expect(provider.currentEmail, 'rider@gmail.com');
+      expect(store.lastEmail, 'rider@gmail.com');
+    });
+
+    for (final (code, status) in [('identity_already_exists', 422), ('email_exists', 400)]) {
+      test('asks before leaving the guest for an existing account ($code)', () async {
+        final provider = open([
+          http.Response('{"error_code":"$code","msg":"taken"}', status),
+          account('owner-9', 'rider@gmail.com'),
+        ]);
+
+        final first = await provider.continueWithGoogle();
+        expect((first as GoogleNeedsSwitch).email, 'rider@gmail.com');
+        expect(provider.currentUserId, 'guest-1');
+        expect(store.value, 'rt-guest');
+
+        final second = await provider.continueWithGoogle(switchAccount: true);
+        final verified = (second as GoogleSignedIn).verified;
+        expect(verified.session.userId, 'owner-9');
+        expect(verified.accountSwitched, isTrue);
+        expect(google.picks, 1, reason: 'the picked account is reused');
+        expect(grants.last.token, isNull);
+        expect(grants.last.body, isNot(contains('link_identity')));
+      });
+    }
+
+    test('an expired account signs back in with its own Google account', () async {
+      store
+        ..value = 'rt-dead'
+        ..lastEmail = 'rider@gmail.com';
+      google.email = 'Rider@gmail.com';
+      final provider = open([account('owner-9', 'rider@gmail.com')]);
+
+      final result = await provider.continueWithGoogle();
+
+      expect((result as GoogleSignedIn).verified.accountSwitched, isFalse);
+      expect(grants.single.body, isNot(contains('link_identity')));
+    });
+
+    test('an expired account asks before another Google account replaces it', () async {
+      store
+        ..value = 'rt-dead'
+        ..lastEmail = 'someone.else@gmail.com';
+      final provider = open([account('owner-9', 'rider@gmail.com')]);
+
+      expect(await provider.continueWithGoogle(), isA<GoogleNeedsSwitch>());
+      expect(grants, isEmpty);
+
+      final result = await provider.continueWithGoogle(switchAccount: true);
+      expect((result as GoogleSignedIn).verified.accountSwitched, isTrue);
+    });
+
+    test('closing the picker changes nothing', () async {
+      google.email = null;
+      final provider = open([]);
+      expect(await provider.continueWithGoogle(), isA<GoogleAuthCancelled>());
+      expect(grants, isEmpty);
+      expect(store.value, 'rt-guest');
+    });
+
+    test('reports a refused token and a busy server apart', () async {
+      final provider = open([
+        http.Response('{"error":"invalid request","error_description":"Unacceptable audience"}', 400),
+        http.Response('{}', 503),
+      ]);
+      expect((await provider.continueWithGoogle() as GoogleAuthError).kind,
+          GoogleAuthErrorKind.rejected);
+      expect((await provider.continueWithGoogle() as GoogleAuthError).kind,
+          GoogleAuthErrorKind.server);
+      expect(provider.isAnonymous, isTrue);
+    });
+
+    test('signing out also forgets the Google account', () async {
+      final provider = open([]);
+      await provider.signOut();
+      expect(google.signOuts, 1);
     });
   });
 }

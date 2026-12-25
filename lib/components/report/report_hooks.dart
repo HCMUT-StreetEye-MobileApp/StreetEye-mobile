@@ -136,7 +136,7 @@ Future<void> _signInFromTab(
     initialEmail: auth.currentEmail,
     expectedUserId: expectedUserId,
     preferredMode: !auth.isAnonymous ? OtpFlowMode.existingAccount : null,
-    title: 'Đăng nhập bằng email',
+    title: 'Đăng nhập',
   );
   if (verified == null) return;
   await c.contributions.flush();

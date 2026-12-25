@@ -8,12 +8,26 @@ class ApiSession {
   final String accessToken;
 }
 
-/// Supplies the current session. The real one should wrap Supabase Auth
-/// (anonymous sign-in is enough); it is not built yet.
+/// Supplies the current session.
 abstract interface class SessionProvider {
-  /// Null when nobody is signed in. With [refresh], get a new access token
-  /// because the server rejected the current one.
+  /// Null only when the rider has to sign in. With [refresh], get a new access
+  /// token because the server rejected the current one.
+  ///
+  /// Throws [SessionUnavailableException] when the sign-in server gave no
+  /// usable answer. The saved session is still good then, so callers try again
+  /// later instead of asking the rider to sign in.
   Future<ApiSession?> current({bool refresh = false});
+}
+
+/// The sign-in server could not be reached, or was too busy to answer.
+class SessionUnavailableException implements Exception {
+  const SessionUnavailableException({this.serverBusy = false});
+
+  /// True when the server answered with an error, false without a connection.
+  final bool serverBusy;
+
+  @override
+  String toString() => 'SessionUnavailableException(serverBusy: $serverBusy)';
 }
 
 class NoSessionProvider implements SessionProvider {

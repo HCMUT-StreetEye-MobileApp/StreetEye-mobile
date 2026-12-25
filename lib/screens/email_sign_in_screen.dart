@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../components/report/email_sign_in_controller.dart';
@@ -12,8 +13,9 @@ import '../ui/widgets/app_icon.dart';
 import '../ui/widgets/app_text_field.dart';
 import '../ui/widgets/app_top_bar.dart';
 
-/// Launches the email OTP sign-in flow:
-/// - Step 1: bottom sheet asking for email (sending, error, retry states).
+/// Launches the sign-in flow:
+/// - Step 1: bottom sheet with Google sign-in, where this build supports it, and
+///   the email field (sending, error, retry states).
 /// - Step 2: full-screen 6-digit code entry with resend countdown, wrong-code
 ///   error, resend-failure state, and account-switch warning when the email
 ///   already belongs to a different account.
@@ -138,8 +140,27 @@ class _EmailSignInViewState extends State<EmailSignInView> {
     }
   }
 
+  /// The sixth digit confirms the code. The button stays for trying again
+  /// after a lost connection, when the code itself has not changed.
+  void _handleCodeChanged(String value) {
+    final before = _c.code;
+    _c.updateCode(value);
+    if (_c.code != before && _c.canVerify) _handleVerify();
+  }
+
+  Future<void> _handleGoogle({bool switchAccount = false}) async {
+    FocusScope.of(context).unfocus();
+    final verified = await _c.continueWithGoogle(
+      switchAccount: switchAccount,
+      warnBeforeSwitch: widget.queuedCount > 0,
+    );
+    if (verified != null && mounted) {
+      Navigator.of(context).pop(verified);
+    }
+  }
+
   void _close() {
-    if (_c.sending || _c.verifying) return;
+    if (_c.sending || _c.verifying || _c.googleBusy) return;
     Navigator.of(context).pop();
   }
 
@@ -210,13 +231,15 @@ class _EmailSignInViewState extends State<EmailSignInView> {
                       style: AppText.bodySmall.copyWith(color: AppColors.textSecondary),
                     ),
                     const SizedBox(height: 14),
+                    if (_c.googleAvailable) ..._buildGoogle(),
                     AppTextField(
                       label: 'Email',
                       controller: _emailController,
                       hint: 'ten@example.com',
                       keyboardType: TextInputType.emailAddress,
-                      autofocus: true,
-                      enabled: !_c.sending,
+                      // The keyboard would cover the Google button.
+                      autofocus: !_c.googleAvailable,
+                      enabled: !_c.sending && !_c.googleBusy,
                       helper: _c.sending
                           ? 'Đang gửi mã tới email này…'
                           : 'Mình sẽ gửi mã 6 số vào email này',
@@ -232,7 +255,7 @@ class _EmailSignInViewState extends State<EmailSignInView> {
                             ? 'Đang gửi mã…'
                             : (_c.hadSendError ? 'Thử lại' : 'Gửi mã'),
                         loading: _c.sending,
-                        onPressed: _c.sending ? null : _handleSend,
+                        onPressed: _c.sending || _c.googleBusy ? null : _handleSend,
                       ),
                     ),
                     if (widget.queuedCount > 0) ...[
@@ -262,6 +285,68 @@ class _EmailSignInViewState extends State<EmailSignInView> {
         ),
       ),
     );
+  }
+
+  List<Widget> _buildGoogle() {
+    final switchEmail = _c.googleSwitchEmail;
+    return [
+      if (switchEmail != null) ...[
+        AppBanner(
+          type: AppBannerType.warning,
+          message:
+              'Bạn sẽ chuyển sang tài khoản $switchEmail. ${widget.queuedCount} báo cáo đang chờ của phiên này sẽ không được gửi bằng tài khoản mới.',
+        ),
+        const SizedBox(height: AppSpace.s12),
+        SizedBox(
+          width: double.infinity,
+          child: AppButton(
+            label: 'Chuyển tài khoản',
+            onPressed: () => _handleGoogle(switchAccount: true),
+          ),
+        ),
+        const SizedBox(height: AppSpace.s8),
+        SizedBox(
+          width: double.infinity,
+          child: AppButton(
+            label: 'Giữ tài khoản hiện tại',
+            variant: AppButtonVariant.secondary,
+            onPressed: _c.cancelGoogleSwitch,
+          ),
+        ),
+      ] else
+        SizedBox(
+          width: double.infinity,
+          child: AppButton(
+            label: _c.googleBusy ? 'Đang đăng nhập…' : 'Tiếp tục với Google',
+            variant: AppButtonVariant.secondary,
+            leading: SvgPicture.asset('assets/images/google_logo.svg', width: 20, height: 20),
+            loading: _c.googleBusy,
+            onPressed: _c.sending ? null : _handleGoogle,
+          ),
+        ),
+      if (_c.googleError != null) ...[
+        const SizedBox(height: AppSpace.s8),
+        Text(
+          _c.googleError!,
+          style: AppText.bodySmall.copyWith(color: AppColors.statusActive),
+        ),
+      ],
+      const SizedBox(height: 14),
+      Row(
+        children: [
+          const Expanded(child: Divider(color: AppColors.borderDefault)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.s12),
+            child: Text(
+              'hoặc nhận mã qua email',
+              style: AppText.caption.copyWith(color: AppColors.textSecondary),
+            ),
+          ),
+          const Expanded(child: Divider(color: AppColors.borderDefault)),
+        ],
+      ),
+      const SizedBox(height: 14),
+    ];
   }
 
   Widget _buildCodeScreen(BuildContext context) {
@@ -311,7 +396,7 @@ class _EmailSignInViewState extends State<EmailSignInView> {
                 focusNode: _codeFocus,
                 hasError: hasError && !_c.resendFailed,
                 enabled: !_c.verifying && !_c.resending,
-                onChanged: _c.updateCode,
+                onChanged: _handleCodeChanged,
                 onSubmitted: _handleVerify,
               ),
               if (_c.codeError != null) ...[

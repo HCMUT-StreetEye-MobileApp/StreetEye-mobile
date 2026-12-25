@@ -155,7 +155,12 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
     final api = widget.api;
     final sessions = widget.sessions;
     if (api == null || sessions == null || !_effectiveOnline) return;
-    final session = await sessions.current();
+    final ApiSession? session;
+    try {
+      session = await sessions.current();
+    } on SessionUnavailableException {
+      return;
+    }
     if (session == null) return;
 
     for (final item in _repo.items) {
@@ -731,7 +736,7 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Đã gửi · Chưa rõ loại · mã ${_short(reportId)}',
+                      'Đã gửi · Chưa rõ loại',
                       style: AppText.caption.copyWith(color: AppColors.textSecondary),
                     ),
                   ],
@@ -845,7 +850,7 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
     return (
       TripStatusType.success,
       receipt.needsReview ? 'Đã nhận · chờ duyệt' : 'Đã nhận',
-      '$time · mã ${_short(receipt.reportId)}',
+      time,
     );
   }
 
@@ -862,8 +867,8 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
         final receipt = ReportReceipt.tryParse(item.result, expectedClientEventId: bumpId);
         if (receipt == null) return 'Đã gửi, đang chờ đối chiếu biên nhận.';
         return receipt.needsReview
-            ? 'Server đã nhận (chờ duyệt) · mã ${_short(receipt.reportId)}'
-            : 'Server đã nhận · mã ${_short(receipt.reportId)}';
+            ? 'Server đã nhận (chờ duyệt)'
+            : 'Server đã nhận';
       case OutboxStatus.rejected:
         return 'Server từ chối (${item.result ?? "REJECTED"}) — không tự gửi lại.';
     }
@@ -920,8 +925,6 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
     final iso = utc.toLocal().toIso8601String();
     return iso.substring(11, seconds ? 19 : 16);
   }
-
-  static String _short(String id) => id.length > 8 ? '${id.substring(0, 8)}…' : id;
 }
 
 class _EmptyCard extends StatelessWidget {

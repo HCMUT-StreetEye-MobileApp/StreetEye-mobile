@@ -18,9 +18,11 @@ class _FixedSession implements SessionProvider {
   _FixedSession([this.session = const ApiSession(userId: 'u1', accessToken: 'tok')]);
 
   ApiSession? session;
+  bool offline = false;
 
   @override
-  Future<ApiSession?> current({bool refresh = false}) async => session;
+  Future<ApiSession?> current({bool refresh = false}) async =>
+      offline ? throw const SessionUnavailableException() : session;
 }
 
 /// Minimal valid JPEG bytes (magic header FF D8 FF E0).
@@ -135,6 +137,7 @@ void main() {
     // Parent report has no receipt yet so no upload request was made.
     expect(photoAttempts, 0);
     expect(photos.allPhotos.single.status, EvidencePhotoStatus.queued);
+    expect(photos.holdOf(photos.allPhotos.single), PhotoHold.reportNotSent);
 
     // Report comes online and gets receipt -> photo attempts upload and hits offline failure.
     reportOnline = true;
@@ -270,6 +273,8 @@ void main() {
 
     expect(seenAuthHeaders, ['Bearer tok-a']);
     expect(photos.allPhotos.single.status, EvidencePhotoStatus.queued);
+    expect(photos.holdOf(photos.allPhotos.single, currentUserId: 'user-b'), PhotoHold.otherAccount);
+    expect(photos.holdOf(photos.allPhotos.single, currentUserId: 'user-a'), isNull);
 
     // Switching back to account A uploads with the exact same Idempotency-Key.
     session.session = const ApiSession(userId: 'user-a', accessToken: 'tok-a');
@@ -280,6 +285,64 @@ void main() {
     expect(seenAuthHeaders, ['Bearer tok-a', 'Bearer tok-a']);
     expect(seenKeys[1], seenKeys[0]);
     expect(photos.allPhotos.single.status, EvidencePhotoStatus.pendingReview);
+  });
+
+  test('keeps photos queued while the sign-in server is out of reach', () async {
+    final db = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    final session = _FixedSession()..offline = true;
+    var uploads = 0;
+    final repo = ContributionRepository(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async => http.Response('{}', 422))),
+      db: db,
+      sessions: _FixedSession(),
+      connectivity: const Stream.empty(),
+    );
+    final photos = PhotoUploadService(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async {
+        uploads++;
+        return http.Response(
+            jsonEncode({'report_id': 'rep-1', 'photo_no': 1, 'moderation_status': 'pending'}), 201);
+      })),
+      sessions: session,
+      contributions: repo,
+      db: db,
+      connectivity: const Stream.empty(),
+      storageDir: () async => '${tempDir.path}/stored',
+    );
+    addTearDown(() async {
+      photos.dispose();
+      repo.dispose();
+      await db.close();
+    });
+    await repo.start();
+    await photos.start();
+
+    final file = await writeFile('offline.jpg', _jpegBytes());
+    await photos.addPhotoFile(reportEventId: 'ev-1', reportId: 'rep-1', sourcePath: file.path);
+    await photos.idle;
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.queued);
+    expect(photos.nextRetryAt, isNotNull);
+
+    session.offline = false;
+    await photos.flush();
+    expect(uploads, 1);
+    expect(photos.allPhotos.single.status, EvidencePhotoStatus.pendingReview);
+
+    // A refused report leaves its photo with nowhere to go.
+    await repo.enqueue(Contribution.quickFlag(
+      id: 'ev-refused',
+      dataMode: 'demo',
+      latitude: 10.77,
+      longitude: 106.66,
+      accuracyM: 6,
+      headingDeg: null,
+      observedAt: DateTime.utc(2026, 12, 25, 3),
+      hazardType: HazardType.flood,
+    ));
+    await photos.addPhotoFile(reportEventId: 'ev-refused', sourcePath: file.path);
+    await photos.idle;
+    expect(photos.holdOf(photos.allPhotos.last), PhotoHold.reportNotAccepted);
+    expect(uploads, 1);
   });
 
   test('automatically schedules retry after HTTP 503 without connectivity change', () async {

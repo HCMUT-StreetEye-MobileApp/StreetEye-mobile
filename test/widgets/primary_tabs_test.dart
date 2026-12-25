@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -20,6 +21,7 @@ import 'package:streeteye_test/services/offline/hazard_cache_repository.dart';
 import 'package:streeteye_test/services/offline/local_db.dart';
 import 'package:streeteye_test/services/offline/route_sync_service.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
+import 'package:streeteye_test/services/photos/photo_upload_service.dart';
 import 'package:streeteye_test/services/preferences/app_preferences.dart';
 import 'package:streeteye_test/services/radar/audio_radar_service.dart';
 import 'package:streeteye_test/services/radar/geofence_engine.dart';
@@ -352,6 +354,73 @@ void main() {
     expect(find.text('đang/đã cảnh báo'), findsOneWidget);
     expect(find.text('Đang cảnh báo'), findsOneWidget);
     expect(find.text('Ổ gà'), findsOneWidget);
+  });
+
+  testWidgets('contributions name photos by their report and say why they wait', (tester) async {
+    _viewport(tester);
+    final dir = Directory.systemTemp.createTempSync('streeteye_tabs_photo_');
+    final db = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+    final refuse = {'flood'};
+    final repo = ContributionRepository(
+      api: StreetEyeApi(
+        baseUrl: 'https://api.test',
+        client: MockClient((req) async => refuse.contains((jsonDecode(req.body) as Map)['hazard_type'])
+            ? http.Response('{"error":{"code":"OUTSIDE_PILOT"}}', 422)
+            : throw http.ClientException('offline')),
+      ),
+      db: db,
+      sessions: _Session(),
+      connectivity: const Stream.empty(),
+    );
+    final photos = PhotoUploadService(
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async => http.Response('{}', 500))),
+      sessions: _Session(),
+      contributions: repo,
+      db: db,
+      connectivity: const Stream.empty(),
+      storageDir: () async => '${dir.path}/stored',
+    );
+    addTearDown(() async {
+      photos.dispose();
+      repo.dispose();
+      await db.close();
+      dir.deleteSync(recursive: true);
+    });
+
+    const refused = '1f0c2b3a-0000-4000-8000-000000000001';
+    const waiting = '2f0c2b3a-0000-4000-8000-000000000002';
+    await tester.runAsync(() async {
+      await repo.start();
+      await photos.start();
+      final file = File('${dir.path}/a.jpg')..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xE0, 0]);
+      for (final (id, type) in [(refused, HazardType.flood), (waiting, HazardType.pothole)]) {
+        await repo.enqueue(Contribution.quickFlag(
+          id: id,
+          dataMode: 'demo',
+          latitude: 10.77,
+          longitude: 106.66,
+          accuracyM: 6,
+          headingDeg: null,
+          observedAt: DateTime.utc(2026, 12, 25, 3),
+          hazardType: type,
+        ));
+        await photos.addPhotoFile(reportEventId: id, sourcePath: file.path);
+      }
+      await photos.idle;
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      home: ContributionsScreen(contributions: repo, photoService: photos, isGuestOverride: false),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Ảnh báo cáo · Ngập nước'), findsOneWidget);
+    expect(find.text('Báo cáo không gửi được'), findsOneWidget);
+    expect(find.text('Ảnh báo cáo · Ổ gà'), findsOneWidget);
+    expect(find.text('Chờ báo cáo gửi trước'), findsOneWidget);
+    expect(find.textContaining('f0c2b3a'), findsNothing);
+    expect(find.text('Chờ gửi (2)'), findsOneWidget);
+    expect(find.text('Lỗi (2)'), findsOneWidget);
   });
 
   testWidgets('profile voice toggle persists and silences navigation hazard alerts', (tester) async {

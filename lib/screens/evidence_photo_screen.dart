@@ -380,9 +380,6 @@ class _ReportSummaryCard extends StatelessWidget {
       HazardType.roadwork => ('Công trình', AppIcons.construction, AppColors.hazardConstruction),
       HazardType.unknown => ('Chưa rõ loại', AppIcons.unknown, AppColors.hazardUnknown),
     };
-    final shortId = reportId != null
-        ? (reportId!.length > 8 ? reportId!.substring(0, 8) : reportId!)
-        : 'Chờ biên nhận';
     final time = submittedAt.toLocal().toIso8601String().substring(11, 16);
 
     return Container(
@@ -413,7 +410,7 @@ class _ReportSummaryCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  reportId != null ? 'Mã $shortId · gửi lúc $time' : 'Chờ gửi · lúc $time',
+                  reportId != null ? 'Gửi lúc $time' : 'Chờ gửi · lúc $time',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.caption.copyWith(color: AppColors.textSecondary),

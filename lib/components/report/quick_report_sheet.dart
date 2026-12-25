@@ -146,11 +146,11 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
             QuickReportPhase.accepted => _buildAccepted(),
             QuickReportPhase.waitingNetwork when _c.serverBusy => _buildWaiting(
                 title: 'Máy chủ đang bận',
-                detail: 'Báo cáo đã lưu cục bộ (mã ${_short(_c.capturedEventId)}) và sẽ tự gửi lại sau.',
+                detail: 'Báo cáo đã lưu cục bộ và sẽ tự gửi lại sau.',
               ),
             QuickReportPhase.waitingNetwork => _buildWaiting(
                 title: 'Đang chờ mạng để gửi',
-                detail: 'Báo cáo đã lưu cục bộ (mã ${_short(_c.capturedEventId)}) và sẽ tự gửi lại khi có mạng.',
+                detail: 'Báo cáo đã lưu cục bộ và sẽ tự gửi lại khi có mạng.',
               ),
             QuickReportPhase.rejected => _buildRejected(),
             QuickReportPhase.invalidReceipt => _buildInvalidReceipt(),
@@ -405,11 +405,13 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Đang gửi báo cáo...', style: AppText.titleM.copyWith(color: AppColors.textPrimary)),
-                    const SizedBox(height: 2),
-                    Text(
-                      _c.timedOut ? 'Hết 4 giây · gửi dạng Chưa rõ loại' : 'event: ${_short(_c.capturedEventId)}',
-                      style: AppText.caption.copyWith(color: AppColors.textSecondary),
-                    ),
+                    if (_c.timedOut) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Hết 4 giây · gửi dạng Chưa rõ loại',
+                        style: AppText.caption.copyWith(color: AppColors.textSecondary),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -507,8 +509,6 @@ class _QuickReportSheetState extends State<QuickReportSheet> {
           ),
         ],
       );
-
-  static String _short(String id) => id.length > 8 ? '${id.substring(0, 8)}…' : id;
 }
 
 class _TypeCard extends StatelessWidget {
