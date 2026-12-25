@@ -2,12 +2,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../models/p1_hazard_models.dart';
 import '../models/p1_route_models.dart';
+import '../services/demo/demo_trip.dart';
 import '../services/radar/geofence_engine.dart';
 import '../state/location_permission_controller.dart';
 import '../state/navigation_controller.dart';
 import '../theme/streeteye_tokens.dart';
 import '../components/common/permission_rationale_view.dart';
 import '../components/common/state_feedback_view.dart';
+import '../components/demo/demo_trip_widgets.dart';
 import '../components/map/streeteye_map_view.dart';
 import 'route_preview_screen.dart';
 
@@ -61,6 +63,18 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
   void _selectPlace(DestinationPlace place) {
     _closeSearchSheet();
     widget.controller.selectDestination(place);
+  }
+
+  Future<void> _selectDemoTrip() async {
+    _closeSearchSheet();
+    // The demo route is ready at once. Fitting it to the map while the keyboard
+    // still covers half of the screen would zoom far out.
+    final view = View.of(context);
+    for (var frame = 0; frame < 60 && view.viewInsets.bottom > 0; frame++) {
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (!mounted) return;
+    await widget.controller.selectDemoTrip(DemoTrip.q10);
   }
 
   Future<void> _handleMyLocationTap() async {
@@ -314,6 +328,7 @@ class _FindRouteScreenState extends State<FindRouteScreen> {
                   child: _SearchResultsBody(
                     controller: c,
                     onSelectPlace: _selectPlace,
+                    onSelectDemoTrip: _selectDemoTrip,
                   ),
                 ),
               ),
@@ -645,10 +660,12 @@ class _SearchResultsBody extends StatelessWidget {
   const _SearchResultsBody({
     required this.controller,
     required this.onSelectPlace,
+    required this.onSelectDemoTrip,
   });
 
   final NavigationController controller;
   final ValueChanged<DestinationPlace> onSelectPlace;
+  final VoidCallback onSelectDemoTrip;
 
   @override
   Widget build(BuildContext context) {
@@ -690,6 +707,11 @@ class _SearchResultsBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (controller.canRunDemoTrip && controller.searchQuery.trim().isEmpty) ...[
+          const SizedBox(height: StreetEyeSpacing.sm),
+          DemoTripTile(trip: DemoTrip.q10, onTap: onSelectDemoTrip),
+          const Divider(height: 1),
+        ],
         Padding(
           padding: const EdgeInsets.fromLTRB(
             StreetEyeSpacing.lg,

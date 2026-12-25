@@ -24,6 +24,7 @@ class LocationService {
             ((settings) => Geolocator.getPositionStream(locationSettings: settings));
 
   final Stream<Position> Function(LocationSettings settings) _openStream;
+  Stream<Position> Function(LocationSettings settings)? _simulated;
   final GpsThrottlePolicy _policy = GpsThrottlePolicy();
 
   StreamSubscription<Position>? _sub;
@@ -52,8 +53,10 @@ class LocationService {
     unawaited(_sync());
   }
 
-  Future<void> start() {
+  /// [simulated] replaces the phone's GPS until the next [start], for the demo trip.
+  Future<void> start({Stream<Position> Function(LocationSettings settings)? simulated}) {
     _running = true;
+    _simulated = simulated;
     _policy.reset();
     final state = WidgetsBinding.instance.lifecycleState;
     _appVisible = state == null || state == AppLifecycleState.resumed;
@@ -94,7 +97,7 @@ class LocationService {
     _activeMode = target;
     if (target == null) return;
 
-    _sub = _openStream(_settingsFor(target)).listen(
+    _sub = (_simulated ?? _openStream)(_settingsFor(target)).listen(
       _handleFix,
       onError: (Object _) => onGpsWeakState?.call(true),
     );

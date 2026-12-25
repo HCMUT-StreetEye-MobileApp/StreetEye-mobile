@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 import '../contributions/contribution.dart';
+import '../demo/demo_trip.dart';
 import '../offline/local_db.dart';
 
 /// Summary of one completed navigation trip stored locally in `trips`.
@@ -33,6 +34,8 @@ class TripRecord {
   final int bumpCount;
   final DateTime? reviewedAt;
   final String? destinationLabel;
+
+  bool get isDemo => destinationLabel?.startsWith(DemoTrip.namePrefix) ?? false;
 
   Map<String, Object?> toRow() => {
         'trip_id': tripId,

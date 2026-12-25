@@ -5,11 +5,13 @@ import '../../models/p1_hazard_models.dart';
 import '../../models/p1_route_models.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
+import '../../services/demo/demo_trip.dart';
 import '../../services/radar/geofence_engine.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/hazard_detail_sheet.dart';
 import '../../ui/widgets/hazard_marker.dart' as ui;
 import '../../ui/widgets/app_status_badge.dart';
+import '../demo/demo_trip_widgets.dart';
 import 'report_receipt.dart';
 
 /// Connects the UI kit [HazardDetailSheet] to live [EnrichedHazard] data and
@@ -93,6 +95,10 @@ class _HazardDetailPanelState extends State<HazardDetailPanel> {
 
   Future<void> _submitVote(VerificationResult result) async {
     if (_submitting) return;
+    if (DemoTrip.isSampleHazard(widget.hazard.id)) {
+      showSampleHazardVoteToast(context);
+      return;
+    }
     setState(() => _submitting = true);
 
     final eventId = newEventId();

@@ -4,6 +4,7 @@ import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/auth/api_session.dart';
 import '../config/streeteye_env.dart';
 import '../services/contributions/contribution_repository.dart';
+import '../services/demo/demo_trip.dart';
 import '../services/offline/streeteye_api.dart';
 import '../services/photos/photo_upload_service.dart';
 import '../services/trips/trip_history_store.dart';
@@ -168,7 +169,7 @@ class _TripsScreenState extends State<TripsScreen> {
                       for (final trip in _trips) ...[
                         TripCard(
                           title: _formatTripTitle(trip),
-                          subtitle: _formatTripSubtitle(trip),
+                          subtitle: '${trip.isDemo ? DemoTrip.namePrefix : ''}${_formatTripSubtitle(trip)}',
                           itemsToReview: _pendingByTrip[trip.tripId]?.toReview ?? 0,
                           thumbnail: const _RouteThumbnail(),
                           onTap: () => _openTripReview(trip),
@@ -194,7 +195,7 @@ class _TripsScreenState extends State<TripsScreen> {
 
   Widget _buildWeeklySummary() {
     final cutoff = _now().toUtc().subtract(const Duration(days: 7));
-    final weekly = _trips.where((t) => !t.endedAt.isBefore(cutoff)).toList();
+    final weekly = _trips.where((t) => !t.isDemo && !t.endedAt.isBefore(cutoff)).toList();
     final totalKm = weekly.fold<double>(0, (sum, t) => sum + t.distanceM) / 1000.0;
     final kmText = _formatKm(totalKm);
     return AppPill(
