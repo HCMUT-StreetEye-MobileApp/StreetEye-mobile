@@ -35,6 +35,32 @@ void main() {
     });
   });
 
+  test('weak GPS trip waits at the light, then loses GPS until before the flood', () {
+    fakeAsync((async) {
+      const trip = DemoTrip.q10WeakGps;
+      final fixes = <Position>[];
+      final sub = DemoRide(trip).positions(settings).listen(fixes.add);
+
+      async.elapse(const Duration(seconds: 210));
+      sub.cancel();
+
+      final roadwork = trip.hazards[1].location;
+      final flood = trip.hazards[2].location;
+      final arrivedAt = fixes.indexWhere((p) => _meters(p, trip.route.destination.location) < 1);
+      expect(arrivedAt, closeTo(trip.route.durationSeconds, 10));
+
+      final waiting = fixes.take(arrivedAt).where((p) => p.speed == 0).toList();
+      expect(waiting, hasLength(10));
+      expect({for (final p in waiting) (p.latitude, p.longitude)}, hasLength(1));
+      expect(_meters(waiting.first, roadwork), closeTo(20, 2), reason: 'just past the roadwork');
+
+      final weak = fixes.where((p) => p.accuracy > 25).toList();
+      expect(weak, hasLength(closeTo(25, 1)));
+      expect(fixes.indexOf(weak.first), greaterThan(fixes.indexOf(waiting.last)));
+      expect(_meters(weak.last, flood), greaterThan(110), reason: 'the flood alert still plays');
+    });
+  });
+
   test('keeps its place when the GPS rate changes', () {
     fakeAsync((async) {
       final ride = DemoRide(trip);

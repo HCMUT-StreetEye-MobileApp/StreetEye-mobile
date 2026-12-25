@@ -235,6 +235,51 @@ void main() {
     expect(trip.bumpCount, 1);
   });
 
+  testWidgets('weak GPS trip lets the rider save a report and review it later', (tester) async {
+    const weakBanner = 'Tín hiệu GPS yếu · đang chờ định vị chính xác hơn';
+    final controller = await pumpApp(tester);
+    await tester.tap(find.byTooltip('Tìm điểm đến'));
+    await tester.pump();
+    await tester.tap(find.text('Demo · GPS yếu · Tô Hiến Thành'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Bắt đầu'));
+    await tester.pump();
+    await tester.pump();
+
+    var weakSeconds = 0;
+    var wasOffRoute = false;
+    for (var second = 0; second < 210; second++) {
+      await tester.pump(const Duration(seconds: 1));
+      wasOffRoute |= controller.isOffRoute;
+      if (!controller.isGpsWeak) continue;
+      weakSeconds++;
+      if (weakSeconds == 5) {
+        expect(find.text(weakBanner), findsOneWidget);
+        await tester.tap(find.text('Báo'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(find.text('Lưu tạm trên máy'));
+        await _waitUntil(
+            tester, () => controller.contributions.pendingBumps.any((b) => b.isManualDraft));
+      }
+    }
+    expect(weakSeconds, closeTo(25, 2));
+    expect(controller.isGpsWeak, isFalse);
+    expect(wasOffRoute, isFalse);
+    expect(audio.hazards, ['pothole', 'roadwork', 'flood']);
+    final draft = controller.contributions.pendingBumps.singleWhere((b) => b.isManualDraft);
+    expect(draft.accuracyM, 40);
+    expect(sent, isEmpty);
+
+    await tester.tap(find.text('Thoát'));
+    await _waitUntil(tester, () => controller.phase == P1NavigationPhase.explore);
+    await _waitUntil(tester, () => find.text('2 mục chờ xem lại').evaluate().isNotEmpty);
+    await _finishDbWork(tester);
+    final trip = (await tester.runAsync(history.listTrips))!.single;
+    expect(trip.distanceM, closeTo(1292, 15), reason: 'the weak stretch still counts');
+  });
+
   testWidgets('normal search leaves the demo trip', (tester) async {
     final controller = await pumpApp(tester);
     final before = controller.userLocation;
@@ -253,11 +298,33 @@ void main() {
     await _finishDbWork(tester);
   });
 
+  testWidgets('demo trips fit a small screen with large text and the keyboard open',
+      (tester) async {
+    await pumpApp(tester);
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    await tester.tap(find.byTooltip('Tìm điểm đến'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final firstPlace = find.text(StreetEyePilotData.presets.first.name);
+    await tester.scrollUntilVisible(firstPlace, 80,
+        scrollable: find
+            .ancestor(
+                of: find.text('Demo · 300 Tô Hiến Thành'), matching: find.byType(Scrollable))
+            .first);
+    await tester.pump();
+    expect(firstPlace.hitTestable(), findsOneWidget);
+    await _finishDbWork(tester);
+  });
+
   testWidgets('demo trip is hidden when the app uses live data', (tester) async {
     await pumpApp(tester, dataMode: 'live');
     await tester.tap(find.byTooltip('Tìm điểm đến'));
     await tester.pump();
-    expect(find.text('Demo · 300 Tô Hiến Thành'), findsNothing);
+    expect(find.textContaining('Demo · '), findsNothing);
     await _finishDbWork(tester);
   });
 }
