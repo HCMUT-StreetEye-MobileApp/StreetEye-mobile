@@ -10,6 +10,7 @@ import '../../services/adapters/p2_hooks.dart';
 import '../../services/adapters/supabase_anon_session_provider.dart';
 import '../../services/auth/api_session.dart';
 import '../../services/contributions/contribution.dart';
+import '../../services/demo/demo_trip.dart';
 import '../../services/offline/streeteye_api.dart';
 import '../../services/photos/photo_upload_service.dart';
 import '../../services/preferences/app_preferences.dart';
@@ -17,6 +18,7 @@ import '../../services/radar/radar_models.dart';
 import '../../services/trips/trip_history_store.dart';
 import '../../state/navigation_controller.dart';
 import '../../ui/widgets/app_toast.dart';
+import '../demo/demo_trip_widgets.dart';
 import 'hazard_detail_panel.dart';
 import 'post_pass_verification_card.dart';
 import 'quick_report_controller.dart';
@@ -272,6 +274,10 @@ Future<void> _votePostPass(
   final pos = c.currentPosition;
   final eventId = newEventId();
   c.clearRecentlyPassedHazard();
+  if (DemoTrip.isSampleHazard(hazard.id)) {
+    showSampleHazardVoteToast(context);
+    return;
+  }
   await c.contributions.enqueue(
     Contribution.verification(
       id: eventId,

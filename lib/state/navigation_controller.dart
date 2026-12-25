@@ -12,6 +12,7 @@ import '../services/adapters/snapshot_enrichment_adapter.dart';
 import '../services/adapters/streeteye_catalog_adapter.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
+import '../services/demo/demo_trip.dart';
 import '../services/offline/route_sync_service.dart';
 import '../services/preferences/app_preferences.dart';
 import '../services/radar/audio_radar_service.dart';
@@ -125,6 +126,16 @@ class NavigationController extends ChangeNotifier {
   String? _locationNotice;
   int _cameraMoveVersion = 0;
   StreamSubscription<Position>? _webPositionSub;
+
+  // Demo trip: the rider's real position is put back when it ends.
+  DemoTrip? _demoTrip;
+  ({
+    Position? position,
+    Position? latestFix,
+    DateTime? latestFixAt,
+    GeoPoint userLocation,
+    bool hasRealGpsFix,
+  })? _beforeDemo;
 
   // Route Preview state
   DestinationPlace? _selectedDestination;
@@ -249,8 +260,20 @@ class NavigationController extends ChangeNotifier {
       offlineRoutes.status == RouteDataStatus.offline ||
       offlineRoutes.status == RouteDataStatus.expired;
 
+  bool get isDemoTrip => _demoTrip != null;
+
+  /// Reports from a demo trip are real requests, so they must only reach demo data.
+  bool get canRunDemoTrip => !kIsWeb && env.dataMode == 'demo';
+
   /// Active hazards displayed on the map (respects cache expiry during navigation).
   List<EnrichedHazard> get activeHazards {
+    final demo = _demoTrip;
+    return demo == null || _phase == P1NavigationPhase.explore
+        ? _loadedHazards
+        : demo.fillGaps(_loadedHazards);
+  }
+
+  List<EnrichedHazard> get _loadedHazards {
     if (_phase == P1NavigationPhase.explore) {
       return _viewportHazards.isNotEmpty ? _viewportHazards : _devSimulatedHazards;
     }
@@ -379,6 +402,11 @@ class NavigationController extends ChangeNotifier {
         ),
       );
       if (_disposed) return false;
+      if (isDemoTrip) {
+        // A late GPS fix must not pull the bike off the demo route.
+        _isLocatingUser = false;
+        return false;
+      }
 
       _currentPosition = pos;
       _rememberFix(pos);
@@ -505,7 +533,7 @@ class NavigationController extends ChangeNotifier {
       for (final c in activeTurnCues) c.maneuverId: c,
     };
 
-    final liveHazards = offlineRoutes.hazards.isNotEmpty
+    final liveHazards = offlineRoutes.hazards.isNotEmpty && !isDemoTrip
         ? offlineRoutes.hazards
         : [
             for (final h in activeHazards)
@@ -771,6 +799,7 @@ class NavigationController extends ChangeNotifier {
 
   /// Plans primary + alternative route and loads hazard & landmark preview from P5/Mock.
   Future<void> selectDestination(DestinationPlace destination) async {
+    _leaveDemoTrip();
     _tappedPlace = null;
     _isResolvingTappedPlace = false;
     _selectedDestination = destination;
@@ -818,7 +847,62 @@ class NavigationController extends ChangeNotifier {
     }
   }
 
+  /// Opens the preview of the demo trip. Its route is fixed, so it needs neither
+  /// GPS nor the routing server.
+  Future<void> selectDemoTrip(DemoTrip trip) async {
+    if (!canRunDemoTrip) return;
+    _beforeDemo ??= (
+      position: _currentPosition,
+      latestFix: _latestFix,
+      latestFixAt: _latestFixAt,
+      userLocation: _userLocation,
+      hasRealGpsFix: _hasRealGpsFix,
+    );
+    _demoTrip = trip;
+    _currentPosition = null;
+    _latestFix = null;
+    _latestFixAt = null;
+    _userLocation = trip.route.geometry.first;
+    _tappedPlace = null;
+    _isResolvingTappedPlace = false;
+    _selectedDestination = trip.route.destination;
+    _phase = P1NavigationPhase.routePreview;
+    _routeOptions = [trip.route];
+    _selectedRouteIndex = 0;
+    _previewSnapshots.clear();
+    _isLoadingRoutes = false;
+    await _loadPreviewSnapshots(_routeOptions);
+  }
+
+  void _leaveDemoTrip() {
+    final before = _beforeDemo;
+    if (before == null) return;
+    _demoTrip = null;
+    _beforeDemo = null;
+    _currentPosition = before.position;
+    _latestFix = before.latestFix;
+    _latestFixAt = before.latestFixAt;
+    _userLocation = before.userLocation;
+    _hasRealGpsFix = before.hasRealGpsFix;
+  }
+
+  Future<void> _recordDemoBump(Position pos) => contributions.recordBump(
+        BumpCandidate(
+          id: newEventId(),
+          observedAt: pos.timestamp.toUtc(),
+          latitude: pos.latitude,
+          longitude: pos.longitude,
+          accuracyM: pos.accuracy,
+          headingDeg: pos.heading,
+          speedKmh: pos.speed * 3.6,
+          peakG: 2.9,
+        ),
+        tripId: _activeTripId ?? ContributionRepository.manualTripId,
+      );
+
   Future<void> retryRoutePreview() async {
+    final demo = _demoTrip;
+    if (demo != null) return selectDemoTrip(demo);
     final dest = _selectedDestination;
     if (dest != null) await selectDestination(dest);
   }
@@ -981,8 +1065,9 @@ class NavigationController extends ChangeNotifier {
   Future<void> startNavigation({bool allowWithoutGps = false}) async {
     final route = selectedRoute;
     if (route == null) return;
+    final demo = _demoTrip;
 
-    if (!allowWithoutGps && !kIsWeb && !permissionController.isGranted) {
+    if (!allowWithoutGps && demo == null && !kIsWeb && !permissionController.isGranted) {
       final result = await permissionController.requestForNavigation();
       if (result != LocationPermissionPhase.granted && !env.devSimulationEnabled) {
         return;
@@ -997,7 +1082,7 @@ class NavigationController extends ChangeNotifier {
     _recentlyPassedHazard = null;
     _remainingDistanceMeters = route.distanceMeters;
     _remainingDurationSeconds = route.durationSeconds;
-    if (!_hasRealGpsFix) {
+    if (!_hasRealGpsFix || demo != null) {
       _userLocation = route.geometry.first;
     }
     _distanceToNextManeuverMeters = route.maneuvers.isNotEmpty
@@ -1012,7 +1097,8 @@ class NavigationController extends ChangeNotifier {
     _tripStartedAt = DateTime.now().toUtc();
     _tripDistanceMeters = 0;
     _lastTripPos = null;
-    _activeTripId = !kIsWeb ? tripSensors.startTrip() : newEventId();
+    // The demo trip leaves the sensors off: moving the phone is not a bump.
+    _activeTripId = !kIsWeb && demo == null ? tripSensors.startTrip() : newEventId();
     _notify();
 
     if (!kIsWeb) {
@@ -1020,8 +1106,11 @@ class NavigationController extends ChangeNotifier {
         unawaited(offlineRoutes.startRoute(route.toRouteRequest()));
         unawaited(_prefetchOnlineLandmarkImages(activeTurnCues));
       }
-      if (permissionController.isGranted) {
-        await locationService.start();
+      if (demo != null || permissionController.isGranted) {
+        final ride = demo == null
+            ? null
+            : DemoRide(demo, onBump: (pos) => unawaited(_recordDemoBump(pos)));
+        await locationService.start(simulated: ride?.positions);
         _isTrackingGps = true;
       }
     } else {
@@ -1155,11 +1244,13 @@ class NavigationController extends ChangeNotifier {
     _phase = keepPreview && _routeOptions.isNotEmpty
         ? P1NavigationPhase.routePreview
         : P1NavigationPhase.explore;
+    if (_phase == P1NavigationPhase.explore) _leaveDemoTrip();
     _notify();
   }
 
   void backToExplore() {
     _phase = P1NavigationPhase.explore;
+    _leaveDemoTrip();
     _routeError = null;
     _notify();
   }

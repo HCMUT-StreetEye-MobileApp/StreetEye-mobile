@@ -5,6 +5,7 @@ import '../../services/contributions/contribution.dart';
 import '../../services/offline/route_sync_service.dart';
 import '../../state/navigation_controller.dart';
 import '../../theme/streeteye_tokens.dart';
+import '../components/demo/demo_trip_widgets.dart';
 import '../components/map/streeteye_map_view.dart';
 import '../components/navigation/dev_simulation_panel.dart';
 import '../components/navigation/hazard_proximity_pill.dart';
@@ -229,6 +230,10 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                               ],
                             ),
                           ),
+                          const SizedBox(height: StreetEyeSpacing.sm),
+                        ],
+                        if (c.isDemoTrip) ...[
+                          const DemoTripLabel(),
                           const SizedBox(height: StreetEyeSpacing.sm),
                         ],
                         RouteStatusBanner(
