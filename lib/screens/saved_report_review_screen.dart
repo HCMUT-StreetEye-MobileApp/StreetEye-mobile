@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import '../components/report/report_receipt.dart';
+import '../config/streeteye_env.dart';
 import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
@@ -46,6 +50,8 @@ class SavedReportReviewScreen extends StatefulWidget {
     this.onCheckConnectivity,
     this.onRelogin,
     this.onBackToMap,
+    this.tileUrlTemplate = StreetEyeEnv.defaultTileUrlTemplate,
+    this.disableNetworkTiles = false,
     this.now,
   });
 
@@ -58,6 +64,8 @@ class SavedReportReviewScreen extends StatefulWidget {
     bool? isOnlineOverride,
     bool? isSessionExpiredOverride,
     VoidCallback? onBackToMap,
+    String tileUrlTemplate = StreetEyeEnv.defaultTileUrlTemplate,
+    bool disableNetworkTiles = false,
   }) {
     return Navigator.of(context).push<void>(
       MaterialPageRoute(
@@ -68,7 +76,9 @@ class SavedReportReviewScreen extends StatefulWidget {
           initialHazardType: initialHazardType,
           isOnlineOverride: isOnlineOverride,
           isSessionExpiredOverride: isSessionExpiredOverride,
-          onBackToMap: onBackToMap ?? () => Navigator.of(routeCtx).pop(),
+          onBackToMap: onBackToMap,
+          tileUrlTemplate: tileUrlTemplate,
+          disableNetworkTiles: disableNetworkTiles,
         ),
       ),
     );
@@ -85,6 +95,8 @@ class SavedReportReviewScreen extends StatefulWidget {
   final Future<bool> Function()? onCheckConnectivity;
   final Future<bool> Function(BuildContext context)? onRelogin;
   final VoidCallback? onBackToMap;
+  final String tileUrlTemplate;
+  final bool disableNetworkTiles;
   final DateTime Function()? now;
 
   @override
@@ -221,17 +233,42 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
     });
   }
 
+  HazardType? _lockedHazardType(OutboxItem? item) {
+    if (item == null) return null;
+    try {
+      final decoded = jsonDecode(item.payload);
+      if (decoded is! Map) return null;
+      return switch (decoded['hazard_type']) {
+        'pothole' => HazardType.pothole,
+        'flood' => HazardType.flood,
+        'roadwork' => HazardType.roadwork,
+        'unknown' => HazardType.unknown,
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static String _typeLabel(HazardType type) => switch (type) {
+        HazardType.pothole => 'Ổ gà',
+        HazardType.flood => 'Ngập nước',
+        HazardType.roadwork => 'Công trình',
+        HazardType.unknown => 'Khác',
+      };
+
   Future<void> _confirmAndSend() async {
-    final chosen = _chosenType;
+    final existing = findOutboxItem(widget.contributions, widget.draft.id);
+    final chosen = _lockedHazardType(existing) ?? _chosenType;
     if (chosen == null) return;
 
     setState(() {
+      _chosenType = chosen;
       _stage = SavedReportStage.sending;
       _inlineError = null;
       _statusDetailOverride = null;
     });
 
-    final existing = findOutboxItem(widget.contributions, widget.draft.id);
     if (existing != null) {
       await widget.contributions.flush();
     } else {
@@ -266,12 +303,17 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
             _sessionExpired = true;
             _stage = SavedReportStage.needsLogin;
           });
+        } else if (isServerBusy(widget.contributions)) {
+          setState(() {
+            _stage = SavedReportStage.confirmLocation;
+            _inlineError =
+                'Máy chủ đang bận. Bản lưu vẫn trên máy để thử gửi lại.';
+          });
         } else {
           setState(() {
             _isOnline = false;
-            _statusDetailOverride = isServerBusy(widget.contributions)
-                ? 'Máy chủ đang bận. Bản lưu vẫn trên máy để thử gửi lại.'
-                : 'Bản lưu vẫn ở trên máy. Khi có mạng, bạn có thể thử gửi lại.';
+            _statusDetailOverride =
+                'Bản lưu vẫn ở trên máy. Khi có mạng, bạn có thể thử gửi lại.';
             _stage = SavedReportStage.offline;
           });
         }
@@ -308,7 +350,14 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final (title, statusWidget, showChips, footer) = _buildStageContent();
+    final existingItem = findOutboxItem(widget.contributions, widget.draft.id);
+    final lockedType = _lockedHazardType(existingItem);
+    final selectedType = lockedType ?? _chosenType;
+    final (title, statusWidget, showChips, footer) = _buildStageContent(
+      existingItem: existingItem,
+      lockedType: lockedType,
+      selectedType: selectedType,
+    );
     return Scaffold(
       backgroundColor: AppColors.bgCanvas,
       appBar: AppTopBar(
@@ -327,12 +376,20 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
                   street: widget.streetLabel ?? _coordLabel(widget.draft),
                   when: _whenLabel(widget.draft.observedAt),
                   accuracy: _accuracyLabel(widget.draft.accuracyM),
-                  map: const _SavedLocationGridMap(),
+                  map: _SavedLocationMap(
+                    latitude: widget.draft.latitude,
+                    longitude: widget.draft.longitude,
+                    accuracyM: widget.draft.accuracyM,
+                    tileUrlTemplate: widget.tileUrlTemplate,
+                    disableNetworkTiles: widget.disableNetworkTiles,
+                  ),
                 ),
                 if (showChips) ...[
                   const SizedBox(height: AppSpace.s16),
                   Text(
-                    'Loại điểm nguy hiểm',
+                    lockedType != null
+                        ? 'Loại đã chốt: ${_typeLabel(lockedType)}'
+                        : 'Loại điểm nguy hiểm',
                     style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
                   ),
                   const SizedBox(height: AppSpace.s4),
@@ -348,11 +405,20 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
                       ])
                         AppChip(
                           label: label,
-                          selected: _chosenType == type,
-                          onTap: () => setState(() => _chosenType = type),
+                          selected: selectedType == type,
+                          onTap: lockedType != null
+                              ? null
+                              : () => setState(() => _chosenType = type),
                         ),
                     ],
                   ),
+                  if (lockedType != null) ...[
+                    const SizedBox(height: AppSpace.s4),
+                    Text(
+                      'Báo cáo đã vào hàng đợi nên không đổi loại được nữa.',
+                      style: AppText.caption.copyWith(color: AppColors.textSecondary),
+                    ),
+                  ],
                 ],
                 if (_inlineError != null) ...[
                   const SizedBox(height: AppSpace.s12),
@@ -367,18 +433,25 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
     );
   }
 
-  (String, Widget, bool, Widget) _buildStageContent() {
+  (String, Widget, bool, Widget) _buildStageContent({
+    required OutboxItem? existingItem,
+    required HazardType? lockedType,
+    required HazardType? selectedType,
+  }) {
+    final isQueued = existingItem?.status == OutboxStatus.queued;
     switch (_stage) {
       case SavedReportStage.offline:
         final detail = _statusDetailOverride ??
             (_sessionExpired
                 ? 'Bản lưu vẫn ở trên máy. Khi có mạng, bạn cần đăng nhập lại.'
-                : 'Bản lưu vẫn ở trên máy. Khi có mạng, bạn có thể gửi báo cáo.');
+                : (isQueued
+                    ? 'Báo cáo đã vào hàng đợi và sẽ tự gửi khi có mạng lại.'
+                    : 'Bản lưu vẫn ở trên máy. Khi có mạng, bạn có thể gửi báo cáo.'));
         return (
-          'Báo cáo chưa gửi',
+          isQueued ? 'Đang chờ gửi' : 'Báo cáo chưa gửi',
           TripStatus(
             type: TripStatusType.warning,
-            title: 'Vẫn mất mạng',
+            title: isQueued ? 'Đang chờ mạng để gửi' : 'Vẫn mất mạng',
             detail: detail,
           ),
           false,
@@ -409,7 +482,7 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
 
       case SavedReportStage.needsLogin:
         return (
-          'Báo cáo chưa gửi',
+          isQueued ? 'Đang chờ gửi' : 'Báo cáo chưa gửi',
           const TripStatus(
             type: TripStatusType.info,
             title: 'Đã có mạng · Hết phiên',
@@ -442,22 +515,28 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
         );
 
       case SavedReportStage.confirmLocation:
+        final waitingRetry = lockedType != null;
         return (
-          'Kiểm tra vị trí',
+          waitingRetry ? 'Đang chờ gửi' : 'Kiểm tra vị trí',
           TripStatus(
             type: TripStatusType.info,
-            title: _reloginedThisFlow ? 'Đã đăng nhập lại' : 'Đã sẵn sàng gửi',
-            detail:
-                'Vị trí trên bản đồ được ghi lúc bạn báo. Chỉ gửi nếu đúng địa điểm.',
+            title: waitingRetry
+                ? 'Đã chốt loại · đang chờ gửi'
+                : (_reloginedThisFlow ? 'Đã đăng nhập lại' : 'Đã sẵn sàng gửi'),
+            detail: waitingRetry
+                ? 'Loại báo cáo (${_typeLabel(lockedType)}) đã được khoá khi bấm gửi trước đó.'
+                : 'Vị trí trên bản đồ được ghi lúc bạn báo. Chỉ gửi nếu đúng địa điểm.',
           ),
           true,
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                _chosenType == null
-                    ? 'Chọn một loại trước khi gửi báo cáo.'
-                    : 'Sai vị trí? Chọn “Để sau” để giữ bản lưu.',
+                waitingRetry
+                    ? 'Bấm thử gửi lại hoặc chọn “Để sau”.'
+                    : (selectedType == null
+                        ? 'Chọn một loại trước khi gửi báo cáo.'
+                        : 'Sai vị trí? Chọn “Để sau” để giữ bản lưu.'),
                 style: AppText.caption.copyWith(color: AppColors.textSecondary),
                 textAlign: TextAlign.center,
               ),
@@ -465,9 +544,9 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
               SizedBox(
                 width: double.infinity,
                 child: AppButton(
-                  label: 'Xác nhận và gửi',
-                  icon: AppIcons.upload,
-                  onPressed: _chosenType == null ? null : _confirmAndSend,
+                  label: waitingRetry ? 'Thử gửi lại' : 'Xác nhận và gửi',
+                  icon: waitingRetry ? AppIcons.refresh : AppIcons.upload,
+                  onPressed: selectedType == null ? null : _confirmAndSend,
                 ),
               ),
               const SizedBox(height: AppSpace.s12),
@@ -523,20 +602,43 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
           SizedBox(
             width: double.infinity,
             child: AppButton(
-              label: 'Về bản đồ',
+              label: widget.onBackToMap != null ? 'Về bản đồ' : 'Quay lại',
               onPressed: _finish,
             ),
           ),
         );
 
       case SavedReportStage.deferred:
+        final String deferredAppTitle;
+        final String deferredHeading;
+        final String deferredDetail;
+        if (isQueued) {
+          deferredAppTitle = 'Đang chờ gửi';
+          if (widget.contributions.waitingForLogin) {
+            deferredHeading = 'Đã xếp hàng · chờ đăng nhập';
+            deferredDetail =
+                'Báo cáo sẽ tự gửi sau khi bạn đăng nhập lại đúng tài khoản.';
+          } else if (isServerBusy(widget.contributions)) {
+            deferredHeading = 'Đã xếp hàng · chờ máy chủ';
+            deferredDetail =
+                'Báo cáo đã vào hàng đợi và sẽ tự gửi lại khi máy chủ hoạt động.';
+          } else {
+            deferredHeading = 'Sẽ tự gửi khi có mạng';
+            deferredDetail =
+                'Báo cáo đã vào hàng đợi và sẽ tự gửi khi thiết bị có mạng lại.';
+          }
+        } else {
+          deferredAppTitle = 'Bản lưu trên máy';
+          deferredHeading = 'Chưa gửi báo cáo';
+          deferredDetail =
+              'Bản lưu được giữ trên thiết bị này. Bạn có thể mở lại để xem và gửi sau.';
+        }
         return (
-          'Bản lưu trên máy',
-          const TripStatus(
+          deferredAppTitle,
+          TripStatus(
             type: TripStatusType.info,
-            title: 'Chưa gửi báo cáo',
-            detail:
-                'Bản lưu được giữ trên thiết bị này. Bạn có thể mở lại để xem và gửi sau.',
+            title: deferredHeading,
+            detail: deferredDetail,
           ),
           false,
           SizedBox(
@@ -594,42 +696,62 @@ class _SavedReportReviewScreenState extends State<SavedReportReviewScreen> {
       : 'GPS yếu lúc báo. Vị trí có thể chưa chính xác.';
 }
 
-/// Offline-safe subtle street-grid map background for [ReportLocation].
-class _SavedLocationGridMap extends StatelessWidget {
-  const _SavedLocationGridMap();
+/// Read-only real map centered on the exact position recorded when the rider
+/// tapped "Báo", with an optional accuracy circle in meters.
+class _SavedLocationMap extends StatelessWidget {
+  const _SavedLocationMap({
+    required this.latitude,
+    required this.longitude,
+    required this.accuracyM,
+    required this.tileUrlTemplate,
+    required this.disableNetworkTiles,
+  });
+
+  final double latitude;
+  final double longitude;
+  final double? accuracyM;
+  final String tileUrlTemplate;
+  final bool disableNetworkTiles;
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _GridMapPainter(),
-      child: const SizedBox.expand(),
-    );
-  }
-}
-
-class _GridMapPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = AppColors.mapLand);
-    final parkPaint = Paint()..color = const Color(0xFFD6ECD7);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(size.width * 0.42, size.height * 0.14, size.width * 0.18, size.height * 0.45),
-        const Radius.circular(6),
+    final center = LatLng(latitude, longitude);
+    return FlutterMap(
+      options: MapOptions(
+        initialCenter: center,
+        initialZoom: 16.5,
+        interactionOptions: const InteractionOptions(
+          flags: InteractiveFlag.none,
+        ),
       ),
-      parkPaint,
+      children: [
+        if (!disableNetworkTiles)
+          TileLayer(
+            urlTemplate: tileUrlTemplate,
+            userAgentPackageName: 'vn.hcmut.streeteye',
+            maxNativeZoom: 19,
+            retinaMode: false,
+            errorTileCallback: (_, _, _) {},
+          )
+        else
+          const ColoredBox(
+            color: AppColors.mapLand,
+            child: SizedBox.expand(),
+          ),
+        if (accuracyM != null && accuracyM! > 0)
+          CircleLayer(
+            circles: [
+              CircleMarker(
+                point: center,
+                radius: accuracyM!,
+                useRadiusInMeter: true,
+                color: AppColors.brandRoute.withValues(alpha: 0.14),
+                borderColor: AppColors.brandRoute.withValues(alpha: 0.45),
+                borderStrokeWidth: 1.5,
+              ),
+            ],
+          ),
+      ],
     );
-    final road = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 10
-      ..style = PaintingStyle.stroke;
-    canvas.drawLine(Offset(size.width * 0.2, 0), Offset(size.width * 0.2, size.height), road);
-    canvas.drawLine(Offset(size.width * 0.52, 0), Offset(size.width * 0.52, size.height), road);
-    canvas.drawLine(Offset(size.width * 0.8, 0), Offset(size.width * 0.8, size.height), road);
-    canvas.drawLine(Offset(0, size.height * 0.48), Offset(size.width, size.height * 0.48), road);
-    canvas.drawLine(Offset(0, size.height * 0.84), Offset(size.width, size.height * 0.72), road);
   }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
