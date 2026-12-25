@@ -64,6 +64,22 @@ class _FakeEmailAuth implements EmailOtpAuthClient {
   }
 }
 
+class _FakeGoogleAuth extends _FakeEmailAuth implements GoogleAuthClient {
+  _FakeGoogleAuth(this.results);
+
+  final List<GoogleAuthResult> results;
+  final switchCalls = <bool>[];
+
+  @override
+  bool get googleAvailable => true;
+
+  @override
+  Future<GoogleAuthResult> continueWithGoogle({bool switchAccount = false}) async {
+    switchCalls.add(switchAccount);
+    return results.removeAt(0);
+  }
+}
+
 class _SwitchableSession implements SessionProvider, EmailOtpAuthClient {
   ApiSession? session = const ApiSession(userId: 'user-a', accessToken: 'expired-tok');
   @override
@@ -199,21 +215,27 @@ void main() {
     await tester.enterText(find.byType(TextField), '481207');
     await tester.pump();
 
-    await tester.tap(find.text('Xác nhận'));
-    await tester.pump();
-
+    // The sixth digit confirms on its own.
     expect(find.text('Mã chưa đúng. Kiểm tra lại email, bạn còn 2 lần thử.'), findsOneWidget);
     final confirmAfterErr = tester.widget<AppButton>(
       find.ancestor(of: find.text('Xác nhận'), matching: find.byType(AppButton)),
     );
     expect(confirmAfterErr.onPressed, isNull);
 
+    await tester.enterText(find.byType(TextField), '48120');
+    await tester.pump();
+    expect(controller.remainingAttempts, 2, reason: 'five digits are not a try');
+
+    // Without a connection the same code can be tried again with the button.
+    auth.onVerify = (_, _, _) async => const OtpVerifyError(OtpVerifyErrorKind.network);
     await tester.enterText(find.byType(TextField), '481208');
     await tester.pump();
-    final confirmAfterEdit = tester.widget<AppButton>(
+    expect(find.text('Không xác nhận được mã. Kiểm tra kết nối rồi thử lại.'), findsOneWidget);
+    final confirmAfterOffline = tester.widget<AppButton>(
       find.ancestor(of: find.text('Xác nhận'), matching: find.byType(AppButton)),
     );
-    expect(confirmAfterEdit.onPressed, isNotNull);
+    expect(confirmAfterOffline.onPressed, isNotNull);
+    expect(controller.remainingAttempts, 2);
 
     await tester.pump(const Duration(seconds: 2));
     await tester.tap(find.text('Gửi lại mã'));
@@ -254,6 +276,94 @@ void main() {
       find.textContaining('2 báo cáo đang chờ của phiên cũ sẽ không được gửi bằng tài khoản mới'),
       findsOneWidget,
     );
+  });
+
+  Future<List<OtpVerified?>> openFlow(
+    WidgetTester tester,
+    EmailOtpAuthClient auth, {
+    int queuedCount = 0,
+  }) async {
+    _viewport(tester, const Size(360, 800));
+    final closed = <OtpVerified?>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: Builder(
+        builder: (context) => TextButton(
+          onPressed: () async =>
+              closed.add(await EmailSignInFlow.show(context, auth: auth, queuedCount: queuedCount)),
+          child: const Text('mở'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('mở'));
+    await tester.pumpAndSettle();
+    return closed;
+  }
+
+  GoogleSignedIn signedIn({required bool switched}) => GoogleSignedIn(OtpVerified(
+        session: const ApiSession(userId: 'u', accessToken: 't'),
+        email: 'rider@gmail.com',
+        isAnonymous: false,
+        accountSwitched: switched,
+      ));
+
+  testWidgets('one tap on Google signs in and closes the sheet', (tester) async {
+    final auth = _FakeGoogleAuth([
+      const GoogleAuthCancelled(),
+      const GoogleAuthError(GoogleAuthErrorKind.network),
+      signedIn(switched: false),
+    ]);
+    final closed = await openFlow(tester, auth);
+
+    // Closing Google's picker is not an error.
+    await tester.tap(find.text('Tiếp tục với Google'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Mất kết nối'), findsNothing);
+    expect(find.text('Gửi mã'), findsOneWidget);
+
+    await tester.tap(find.text('Tiếp tục với Google'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Mất kết nối'), findsOneWidget);
+
+    await tester.tap(find.text('Tiếp tục với Google'));
+    await tester.pumpAndSettle();
+    expect(closed.single?.email, 'rider@gmail.com');
+    expect(auth.switchCalls, [false, false, false]);
+  });
+
+  testWidgets('Google warns before a switch strands waiting reports', (tester) async {
+    final auth = _FakeGoogleAuth([
+      const GoogleNeedsSwitch('rider@gmail.com'),
+      const GoogleNeedsSwitch('rider@gmail.com'),
+      signedIn(switched: true),
+    ]);
+    final closed = await openFlow(tester, auth, queuedCount: 2);
+
+    await tester.tap(find.text('Tiếp tục với Google'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 báo cáo đang chờ của phiên này sẽ không được gửi'), findsOneWidget);
+    await tester.tap(find.text('Giữ tài khoản hiện tại'));
+    await tester.pumpAndSettle();
+    expect(closed, isEmpty);
+
+    await tester.tap(find.text('Tiếp tục với Google'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chuyển tài khoản'));
+    await tester.pumpAndSettle();
+    expect(closed.single?.accountSwitched, isTrue);
+    expect(auth.switchCalls, [false, false, true]);
+  });
+
+  testWidgets('Google switches straight away when nothing is waiting', (tester) async {
+    final auth = _FakeGoogleAuth([
+      const GoogleNeedsSwitch('rider@gmail.com'),
+      signedIn(switched: true),
+    ]);
+    final closed = await openFlow(tester, auth);
+    await tester.tap(find.text('Tiếp tục với Google'));
+    await tester.pumpAndSettle();
+    expect(closed.single?.accountSwitched, isTrue);
+    expect(auth.switchCalls, [false, true]);
   });
 
   testWidgets('session expired dialog saves report, signs back into same account, and sends it',
@@ -351,7 +461,6 @@ void main() {
 
     await tester.enterText(find.byType(TextField), '123456');
     await tester.pump();
-    await tester.tap(find.text('Xác nhận'));
     await _waitUntil(
       tester,
       () => find.text('Báo cáo bạn bấm lúc nãy đã được gửi').evaluate().isNotEmpty,

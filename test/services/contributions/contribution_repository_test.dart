@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:streeteye_test/components/report/report_receipt.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
@@ -62,9 +63,11 @@ class FakeSessions implements SessionProvider {
   ApiSession? session = const ApiSession(userId: 'user-a', accessToken: 'token-a');
   ApiSession? afterRefresh;
   int refreshes = 0;
+  SessionUnavailableException? outage;
 
   @override
   Future<ApiSession?> current({bool refresh = false}) async {
+    if (outage case final error?) throw error;
     if (refresh) {
       refreshes++;
       session = afterRefresh;
@@ -221,6 +224,27 @@ void main() {
 
     expect(second.items.single.status, OutboxStatus.sent);
     expect(server.stored, hasLength(1));
+  });
+
+  test('A sign-in server out of reach is a connection problem, not an expired session', () async {
+    sessions.outage = const SessionUnavailableException();
+    final repo = open();
+    await repo.recordBump(bump('e1'));
+    await repo.confirmBump('e1');
+
+    expect(repo.waitingForLogin, isFalse);
+    expect(isServerBusy(repo), isFalse);
+    expect(repo.nextRetryAt, isNotNull);
+    expect(repo.items.single.status, OutboxStatus.queued);
+
+    sessions.outage = const SessionUnavailableException(serverBusy: true);
+    await repo.flush();
+    expect(repo.waitingForLogin, isFalse);
+    expect(isServerBusy(repo), isTrue);
+
+    sessions.outage = null;
+    await repo.flush();
+    expect(repo.items.single.status, OutboxStatus.sent);
   });
 
   test('Without sign-in the queue waits, then sends', () async {

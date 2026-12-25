@@ -36,6 +36,9 @@ class EmailSignInController extends ChangeNotifier {
   String? _codeError;
   int _remainingAttempts;
   int _resendSecondsLeft = 0;
+  bool _googleBusy = false;
+  String? _googleError;
+  String? _googleSwitchEmail;
   Timer? _resendTimer;
   OtpVerified? _verified;
   bool _disposed = false;
@@ -55,6 +58,16 @@ class EmailSignInController extends ChangeNotifier {
   int get resendSecondsLeft => _resendSecondsLeft;
   OtpVerified? get verified => _verified;
   bool get isSwitchingAccount => _mode == OtpFlowMode.existingAccount;
+
+  bool get googleAvailable => switch (auth) {
+        GoogleAuthClient(:final googleAvailable) => googleAvailable,
+        _ => false,
+      };
+  bool get googleBusy => _googleBusy;
+  String? get googleError => _googleError;
+
+  /// Google account that would replace the current one, until the rider decides.
+  String? get googleSwitchEmail => _googleSwitchEmail;
 
   bool get canVerify =>
       !_verifying &&
@@ -84,10 +97,58 @@ class EmailSignInController extends ChangeNotifier {
     _notify();
   }
 
+  /// With [warnBeforeSwitch], stops at [googleSwitchEmail] when the picked
+  /// account is not the current one; call again with [switchAccount] to go on.
+  Future<OtpVerified?> continueWithGoogle({
+    bool switchAccount = false,
+    required bool warnBeforeSwitch,
+  }) async {
+    final google = auth;
+    if (google is! GoogleAuthClient || _googleBusy || _sending) return null;
+    _googleBusy = true;
+    _googleError = null;
+    _googleSwitchEmail = null;
+    _emailError = null;
+    _notify();
+
+    final client = google as GoogleAuthClient;
+    var result = await client.continueWithGoogle(switchAccount: switchAccount);
+    if (result is GoogleNeedsSwitch && !warnBeforeSwitch && !_disposed) {
+      result = await client.continueWithGoogle(switchAccount: true);
+    }
+    if (_disposed) return null;
+
+    _googleBusy = false;
+    switch (result) {
+      case GoogleSignedIn(:final verified):
+        _verified = verified;
+      case GoogleAuthCancelled():
+        break;
+      case GoogleNeedsSwitch(:final email):
+        _googleSwitchEmail = email;
+      case GoogleAuthError(:final kind):
+        _googleError = switch (kind) {
+          GoogleAuthErrorKind.network => 'Mất kết nối. Kiểm tra mạng rồi thử lại.',
+          GoogleAuthErrorKind.server => 'Máy chủ đang bận. Thử lại sau ít phút.',
+          GoogleAuthErrorKind.rejected =>
+            'Chưa đăng nhập được bằng Google. Thử lại hoặc dùng mã email.',
+        };
+    }
+    _notify();
+    return result is GoogleSignedIn ? result.verified : null;
+  }
+
+  void cancelGoogleSwitch() {
+    if (_googleBusy) return;
+    _googleSwitchEmail = null;
+    _notify();
+  }
+
   Future<bool> sendCode() async {
-    if (_sending) return false;
+    if (_sending || _googleBusy) return false;
     _sending = true;
     _emailError = null;
+    _googleError = null;
     _notify();
 
     final result = await auth.sendEmailCode(_email, preferredMode: preferredMode);

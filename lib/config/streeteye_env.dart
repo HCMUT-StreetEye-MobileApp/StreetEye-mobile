@@ -15,6 +15,7 @@ class StreetEyeEnv {
     this.devAccessToken = defaultDevAccessToken,
     this.supabaseUrl = defaultSupabaseUrl,
     this.supabaseAnonKey = defaultSupabaseAnonKey,
+    this.googleWebClientId = defaultGoogleWebClientId,
   });
 
   static const String defaultApiBaseUrl = String.fromEnvironment(
@@ -65,6 +66,13 @@ class StreetEyeEnv {
     defaultValue: '',
   );
 
+  /// Web OAuth client ID from Google Cloud (public, not a secret). Without it
+  /// the sign-in sheet offers only the email code.
+  static const String defaultGoogleWebClientId = String.fromEnvironment(
+    'STREETEYE_GOOGLE_WEB_CLIENT_ID',
+    defaultValue: '',
+  );
+
   final String apiBaseUrl;
   final String dataMode;
   final bool useMockData;
@@ -74,6 +82,7 @@ class StreetEyeEnv {
   final String devAccessToken;
   final String supabaseUrl;
   final String supabaseAnonKey;
+  final String googleWebClientId;
 
   bool get hasSupabaseAnonConfig =>
       supabaseUrl.trim().isNotEmpty && supabaseAnonKey.trim().isNotEmpty;

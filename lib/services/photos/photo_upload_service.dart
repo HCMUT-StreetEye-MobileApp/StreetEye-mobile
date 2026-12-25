@@ -98,6 +98,18 @@ class EvidencePhotoRecord {
       };
 }
 
+/// Why a queued photo is not being uploaded, apart from the connection.
+enum PhotoHold {
+  /// Its report is still in the outbox and goes first.
+  reportNotSent,
+
+  /// The server refused its report, so the photo has nowhere to go.
+  reportNotAccepted,
+
+  /// It belongs to another account than the one signed in now.
+  otherAccount,
+}
+
 /// Result of attempting to add a local image file to the upload queue.
 enum PhotoAddFailure { limitReached, fileTooLarge, unsupportedType, missingFile }
 
@@ -176,6 +188,20 @@ class PhotoUploadService extends ChangeNotifier {
   List<EvidencePhotoRecord> photosForReport(String reportEventId) =>
       _photos.where((p) => p.reportEventId == reportEventId).toList(growable: false);
 
+  /// Null when nothing but the connection keeps [photo] from being uploaded.
+  PhotoHold? holdOf(EvidencePhotoRecord photo, {String? currentUserId}) {
+    if (photo.status != EvidencePhotoStatus.queued) return null;
+    final report = findOutboxItem(contributions, photo.reportEventId);
+    final owner = photo.owner ?? report?.owner;
+    if (owner != null && currentUserId != null && owner != currentUserId) {
+      return PhotoHold.otherAccount;
+    }
+    if ((photo.reportId ?? _resolveReportId(photo.reportEventId)) != null) return null;
+    return report?.status == OutboxStatus.queued
+        ? PhotoHold.reportNotSent
+        : PhotoHold.reportNotAccepted;
+  }
+
   /// Loads persisted rows, resets interrupted uploads to `queued`, and listens
   /// for report receipts and connectivity recovery.
   Future<void> start() async {
@@ -246,7 +272,7 @@ class PhotoUploadService extends ChangeNotifier {
     await File(targetPath).writeAsBytes(bytes, flush: true);
 
     final parentItem = findOutboxItem(contributions, reportEventId);
-    final owner = parentItem?.owner ?? (await sessions.current())?.userId;
+    final owner = parentItem?.owner ?? (await _sessionOrNull())?.userId;
     final now = _now().toUtc();
     final record = EvidencePhotoRecord(
       id: id,
@@ -300,9 +326,17 @@ class PhotoUploadService extends ChangeNotifier {
   /// Wait for an active flush without triggering a new one.
   Future<void> get idle => _flushing ?? Future.value();
 
+  Future<ApiSession?> _sessionOrNull() async {
+    try {
+      return await sessions.current();
+    } on SessionUnavailableException {
+      return null;
+    }
+  }
+
   Future<void> _retryRecoverableAndFlush() async {
     if (_disposed) return;
-    final session = await sessions.current();
+    final session = await _sessionOrNull();
     final db = await _db.database;
     final recoverable = _photos.where((p) {
       if (!p.isRetryableFailure) return false;
@@ -334,6 +368,9 @@ class PhotoUploadService extends ChangeNotifier {
         _flushAgain = false;
         await _uploadQueued();
       } while (_flushAgain && !_disposed && _retryTimer == null);
+    } on SessionUnavailableException {
+      // Offline, not signed out: the photos stay queued.
+      _scheduleRetry(null);
     } finally {
       _flushing = null;
     }

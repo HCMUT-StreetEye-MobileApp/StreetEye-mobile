@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'components/report/report_hooks.dart';
@@ -11,6 +12,7 @@ import 'services/adapters/route_planner_service.dart';
 import 'services/adapters/streeteye_catalog_adapter.dart';
 import 'services/adapters/supabase_anon_session_provider.dart';
 import 'services/auth/api_session.dart';
+import 'services/auth/google_token_source.dart';
 import 'services/contributions/contribution_repository.dart';
 import 'services/offline/hazard_cache_repository.dart';
 import 'services/offline/local_db.dart';
@@ -94,6 +96,12 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
                 ? (_supabaseSessions = SupabaseAnonSessionProvider(
                     supabaseUrl: _env.supabaseUrl,
                     anonKey: _env.supabaseAnonKey,
+                    // Only the Android client is registered with Google.
+                    google: _env.googleWebClientId.isNotEmpty &&
+                            !kIsWeb &&
+                            defaultTargetPlatform == TargetPlatform.android
+                        ? GoogleSignInTokenSource(_env.googleWebClientId)
+                        : null,
                   ))
                 : const NoSessionProvider());
 

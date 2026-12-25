@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../services/auth/api_session.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
 import '../../services/offline/streeteye_api.dart';
@@ -16,7 +17,11 @@ OutboxItem? findOutboxItem(ContributionRepository repository, String id) {
 /// (5xx, 408, 429), so the rider is online and only the server is down.
 /// False while offline (no answer at all) or when nothing failed.
 bool isServerBusy(ContributionRepository repository) =>
-    repository.lastError is ApiException;
+    switch (repository.lastError) {
+      ApiException() => true,
+      SessionUnavailableException(:final serverBusy) => serverBusy,
+      _ => false,
+    };
 
 /// Server receipt for a report (`POST /api/v1/reports` response body).
 ///

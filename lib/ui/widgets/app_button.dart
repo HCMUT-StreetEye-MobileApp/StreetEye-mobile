@@ -20,6 +20,7 @@ class AppButton extends StatelessWidget {
     required this.onPressed,
     this.variant = AppButtonVariant.primary,
     this.icon,
+    this.leading,
     this.loading = false,
     this.height = AppSize.button,
   });
@@ -28,6 +29,9 @@ class AppButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final AppButtonVariant variant;
   final AppIcons? icon;
+
+  /// Shown instead of [icon], for a mark that keeps its own colors.
+  final Widget? leading;
   final bool loading;
 
   /// 56 by default. Cards use 44 for their inline actions.
@@ -77,7 +81,7 @@ class AppButton extends StatelessWidget {
       iconSize: const WidgetStatePropertyAll(22),
     );
 
-    final leading = loading ? AppSpinner(size: 24, color: ink) : (icon == null ? null : AppIcon(icon!));
+    final leading = loading ? AppSpinner(size: 24, color: ink) : (this.leading ?? (icon == null ? null : AppIcon(icon!)));
 
     // While loading the button keeps its colors but takes no taps.
     return IgnorePointer(
