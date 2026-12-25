@@ -390,6 +390,7 @@ class OsrmRoutePlannerService implements RoutePlannerService {
               location: destination.location,
               instructionVi: 'Bạn đã đến ${destination.name}',
               roadName: destination.name,
+              isArrival: true,
             ),
           ],
           originLabel: originLabel,
@@ -514,6 +515,7 @@ class OsrmRoutePlannerService implements RoutePlannerService {
               distanceFromStartMeters: cumulativeDist,
               segmentDistanceMeters: prevStepDistance,
               afterTurnDistanceMeters: stepDist,
+              isArrival: type == 'arrive',
             ));
           }
           cumulativeDist += stepDist;

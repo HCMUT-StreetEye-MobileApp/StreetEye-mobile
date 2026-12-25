@@ -155,12 +155,13 @@ class DemoTrip {
     RouteManeuver(
       maneuverId: 'demo-trip-q10-arrive',
       location: GeoPoint(latitude: 10.777263, longitude: 106.664659),
-      instructionVi: 'Bạn đã đến 300 Tô Hiến Thành',
+      instructionVi: 'Đến 300 Tô Hiến Thành',
       roadName: 'Tô Hiến Thành',
       approachBearing: 52,
       exitBearing: 52,
       distanceFromStartMeters: 1292,
       segmentDistanceMeters: 1052,
+      isArrival: true,
     ),
   ];
 

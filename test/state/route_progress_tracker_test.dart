@@ -30,6 +30,31 @@ PlannedRouteOption _makeRoute({
 
 void main() {
   group('RouteProgressTracker', () {
+    test('arrives within 30 m of the end, but not at the start of a loop', () {
+      const start = GeoPoint(latitude: 10.7700, longitude: 106.6600);
+      final tracker = RouteProgressTracker(_makeRoute(
+        id: 'loop',
+        geometry: const [
+          start,
+          GeoPoint(latitude: 10.7720, longitude: 106.6600),
+          GeoPoint(latitude: 10.7720, longitude: 106.6620),
+          GeoPoint(latitude: 10.7700, longitude: 106.6620),
+          start,
+        ],
+        maneuvers: const [],
+      ));
+      bool arrivedAt(double lat, double lng, double heading) => tracker
+          .updatePoint(latitude: lat, longitude: lng, heading: heading, speed: 8)
+          .hasArrived;
+
+      expect(arrivedAt(10.7700, 106.6600, 0), isFalse, reason: 'the trip only starts here');
+      expect(arrivedAt(10.7710, 106.6600, 0), isFalse);
+      expect(arrivedAt(10.7720, 106.6610, 90), isFalse);
+      expect(arrivedAt(10.7710, 106.6620, 180), isFalse);
+      expect(arrivedAt(10.7700, 106.6604, 270), isFalse, reason: '44 m to go');
+      expect(arrivedAt(10.7700, 106.6602, 270), isTrue, reason: '22 m to go');
+    });
+
     test('long straight segment (400m, only 2 endpoints) is on-route at midpoint and off-route past 90m', () {
       final route = _makeRoute(
         id: 'straight-400m',
@@ -55,6 +80,8 @@ void main() {
       expect(mid.crossTrackMeters, lessThan(1.0));
       expect(mid.nextManeuverIndex, 0);
       expect(mid.distanceToNextManeuverMeters, closeTo(200.0, 5.0));
+
+      expect(mid.hasArrived, isFalse);
 
       // ~110m east of the straight line (> 90m threshold)
       final off = tracker.updatePoint(

@@ -22,6 +22,7 @@ class TurnLandmarkBanner extends StatelessWidget {
     this.imageBuilder,
     this.isGpsWeak = false,
     this.isDataExpiredOffline = false,
+    this.hasArrived = false,
   });
 
   final LandmarkCardController controller;
@@ -34,6 +35,9 @@ class TurnLandmarkBanner extends StatelessWidget {
 
   /// When true (and GPS is healthy), indicates GPS recovered while route data is expired.
   final bool isDataExpiredOffline;
+
+  /// C20: replaces all guidance, even weak GPS, with "Đã đến" and the destination.
+  final bool hasArrived;
 
   /// Optional override for deterministic widget testing without live HTTP image calls.
   final Widget Function(
@@ -71,19 +75,25 @@ class TurnLandmarkBanner extends StatelessWidget {
       builder: (context, _) {
         final state = controller.state;
         final activeCue = state.activeCue;
-        final showCombinedGpsWeak = isGpsWeak;
-        final showExpiredNote = !isGpsWeak && isDataExpiredOffline;
-        final isLandmarkVisible =
-            !showCombinedGpsWeak && !showExpiredNote && state.isVisible && activeCue != null;
+        final showCombinedGpsWeak = isGpsWeak && !hasArrived;
+        final showExpiredNote = !isGpsWeak && isDataExpiredOffline && !hasArrived;
+        final isLandmarkVisible = !hasArrived &&
+            !showCombinedGpsWeak &&
+            !showExpiredNote &&
+            state.isVisible &&
+            activeCue != null;
 
         final direction = isLandmarkVisible
             ? activeCue.direction
             : (fallbackManeuver?.direction ?? TurnDirection.straight);
 
-        final headerIcon =
-            showCombinedGpsWeak ? Icons.gps_off_rounded : iconForDirection(direction);
+        final headerIcon = hasArrived
+            ? Icons.check_rounded
+            : (showCombinedGpsWeak ? Icons.gps_off_rounded : iconForDirection(direction));
 
-        final headlineDistance = showCombinedGpsWeak
+        final headlineDistance = hasArrived
+            ? 'Đã đến'
+            : showCombinedGpsWeak
             ? 'GPS yếu'
             : (isLandmarkVisible
                 ? formatDistance(state.distanceMeters)
@@ -95,10 +105,12 @@ class TurnLandmarkBanner extends StatelessWidget {
                             : null)
                         : 'Đang dẫn đường')));
 
-        final primaryInstruction = showCombinedGpsWeak
+        final primaryInstruction = hasArrived
+            ? (destinationName ?? 'Điểm đến của bạn')
+            : showCombinedGpsWeak
             ? 'Dừng nhắc rẽ và cảnh báo'
             : (isLandmarkVisible
-                ? (activeCue.roadName != null
+                ? (activeCue.roadName != null && !activeCue.isArrival
                     ? '${direction.labelVi} vào ${activeCue.roadName}'
                     : activeCue.instructionVi)
                 : (fallbackManeuver?.instructionVi ??

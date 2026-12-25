@@ -28,9 +28,12 @@ class RoutePreviewScreen extends StatefulWidget {
   final bool disableNetworkTiles;
 
   static String formatArrivalClock(int durationSeconds) {
-    final arrival = DateTime.now().add(Duration(seconds: durationSeconds));
-    final h = arrival.hour.toString().padLeft(2, '0');
-    final m = arrival.minute.toString().padLeft(2, '0');
+    return formatClock(DateTime.now().add(Duration(seconds: durationSeconds)));
+  }
+
+  static String formatClock(DateTime time) {
+    final h = time.hour.toString().padLeft(2, '0');
+    final m = time.minute.toString().padLeft(2, '0');
     return '$h:$m';
   }
 

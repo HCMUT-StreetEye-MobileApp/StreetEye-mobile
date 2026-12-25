@@ -174,6 +174,7 @@ class NavigationController extends ChangeNotifier {
   bool _isSimulatedOffline = false;
   bool _isTrackingGps = false;
   bool _isOffRoute = false;
+  DateTime? _arrivedAt;
   int _currentManeuverIndex = 0;
   RouteProgressTracker? _progressTracker;
   double? _distanceToNextManeuverMeters;
@@ -271,6 +272,11 @@ class NavigationController extends ChangeNotifier {
   bool get isSimulatedOffline => _isSimulatedOffline;
   bool get isTrackingGps => _isTrackingGps;
   bool get isOffRoute => _isOffRoute;
+
+  /// When the rider reached the destination; null while still on the way. Stays
+  /// set after that, as GPS often jumps around once the bike is parked.
+  DateTime? get arrivedAt => _arrivedAt;
+  double get tripDistanceMeters => _tripDistanceMeters;
   double? get distanceToNextManeuverMeters => _distanceToNextManeuverMeters;
   ApproachingHazardNotice? get approachingHazard => _approachingHazard;
   HazardPoint? get recentlyPassedHazard => _recentlyPassedHazard;
@@ -607,8 +613,12 @@ class NavigationController extends ChangeNotifier {
       hazards: liveHazards,
       turnCues: liveCues,
       onApproachingTurn: (cue) {
-        final enriched = enrichedByManeuverId[cue.maneuverId] ??
-            EnrichedTurnCue.fromTurnCuePoint(cue);
+        final enriched = (enrichedByManeuverId[cue.maneuverId] ??
+                EnrichedTurnCue.fromTurnCuePoint(cue))
+            .copyWith(
+          isArrival: selectedRoute?.maneuvers
+              .any((m) => m.isArrival && m.maneuverId == cue.maneuverId),
+        );
         final dist = GeofenceEngine.haversineMeters(
           pos.latitude,
           pos.longitude,
@@ -658,6 +668,7 @@ class NavigationController extends ChangeNotifier {
 
   void _resetRouteProgressTracker(PlannedRouteOption route) {
     _currentManeuverIndex = 0;
+    _arrivedAt = null;
     _progressTracker = RouteProgressTracker(route);
   }
 
@@ -677,6 +688,10 @@ class NavigationController extends ChangeNotifier {
     _currentManeuverIndex = snap.nextManeuverIndex;
     _distanceToNextManeuverMeters = snap.distanceToNextManeuverMeters;
     _isOffRoute = snap.isOffRoute;
+    if (snap.hasArrived && _arrivedAt == null) {
+      _arrivedAt = _now();
+      if (_audioEnabled && !kIsWeb) audioService.enqueue('Bạn đã đến nơi.');
+    }
     if (!_isOffRoute && _rerouteError != null) {
       if (_routeError == _rerouteError) {
         _routeError = null;

@@ -122,6 +122,7 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
         final route = c.selectedRoute;
         final routeStatus = c.effectiveRouteDataStatus;
         final isExpired = routeStatus == RouteDataStatus.expired;
+        final arrivedAt = c.arrivedAt;
         final activeTripId = c.activeTripId;
         final hasSavedDraft = activeTripId != null &&
             c.contributions.pendingBumps.any(
@@ -174,6 +175,7 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                     destinationName: c.selectedDestination?.name,
                     isGpsWeak: c.isGpsWeak,
                     isDataExpiredOffline: isExpired,
+                    hasArrived: arrivedAt != null,
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
@@ -450,14 +452,18 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                c.isGpsWeak
+                                arrivedAt != null
+                                    ? 'Đã đến nơi'
+                                    : c.isGpsWeak
                                     ? 'Đang tìm vị trí'
                                     : (isExpired ? 'Chờ dữ liệu mới' : '$etaMinutes phút'),
                                 style: StreetEyeTypography.etaHeadline,
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                c.isGpsWeak
+                                arrivedAt != null
+                                    ? '${RoutePreviewScreen.formatDistanceKm(c.tripDistanceMeters)} · đến ${RoutePreviewScreen.formatClock(arrivedAt)}'
+                                    : c.isGpsWeak
                                     ? 'Chưa rõ giờ đến'
                                     : (isExpired
                                         ? 'Chưa thể nhắc rẽ'

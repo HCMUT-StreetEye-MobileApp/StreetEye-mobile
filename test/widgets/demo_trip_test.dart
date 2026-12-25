@@ -32,12 +32,13 @@ import '../helpers/temp_database.dart';
 
 class _RecordingAudio extends AudioRadarService {
   final hazards = <String>[];
+  final spoken = <String>[];
 
   @override
   void speakHazard(HazardPoint h) => hazards.add(h.type);
 
   @override
-  void enqueue(String text) {}
+  void enqueue(String text) => spoken.add(text);
 
   @override
   Future<void> dispose() async {}
@@ -203,12 +204,24 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       wasOffRoute |= controller.isOffRoute;
       expect(controller.recentlyPassedHazard, isNull, reason: 'the bike never slows down');
+      if (controller.arrivedAt == null) {
+        expect(find.textContaining('đã đến'), findsNothing);
+        expect(find.textContaining('Đi thẳng'), findsNothing, reason: 'the last step is no turn');
+      }
     }
     expect(audio.hazards, ['pothole', 'roadwork', 'flood']);
     expect(wasOffRoute, isFalse);
     expect(controller.isGpsWeak, isFalse);
-    expect(controller.nextManeuver!.instructionVi, 'Bạn đã đến 300 Tô Hiến Thành');
+    expect(controller.nextManeuver!.instructionVi, 'Đến 300 Tô Hiến Thành');
     expect(controller.distanceToNextManeuverMeters, lessThan(1));
+    expect(audio.spoken, ['Bạn đã đến nơi.']);
+    expect(find.text('Đã đến'), findsOneWidget);
+    expect(find.text('Demo · 300 Tô Hiến Thành'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.text('Đã đến nơi'), findsOneWidget);
+    expect(find.textContaining('1,3 km · đến '), findsOneWidget);
+    expect(find.text('10 m'), findsNothing);
+    expect(find.text('1 phút'), findsNothing);
     await _waitUntil(tester, () => controller.contributions.pendingBumps.isNotEmpty);
 
     await tester.tap(find.text('Thoát'));
