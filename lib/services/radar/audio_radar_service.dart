@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -5,13 +6,29 @@ import '../monitoring/app_monitor.dart';
 import 'radar_models.dart';
 
 class AudioRadarService {
+  AudioRadarService({Future<AudioSession> Function()? openSession})
+      : _openSession = openSession ?? (() => AudioSession.instance);
+
+  /// The engine accepts a sentence almost at once. On Android a refused sentence
+  /// gets no answer and no event at all, so waiting longer would never end.
+  static const _speakTimeout = Duration(seconds: 5);
+
+  final Future<AudioSession> Function() _openSession;
   final FlutterTts _tts = FlutterTts();
   final Queue<String> _queue = Queue<String>();
   bool _isSpeaking = false;
+
+  /// Completes when the current sentence is finished, failed, or cancelled.
+  Completer<void>? _sentence;
   AudioSession? _session;
 
   Future<void> init() async {
-    _session = await AudioSession.instance;
+    // First, so that alerts keep playing even if a later step fails.
+    _tts.setCompletionHandler(_endSentence);
+    _tts.setCancelHandler(_endSentence);
+    _tts.setErrorHandler((_) => _endSentence());
+
+    _session = await _openSession();
     await _session!.configure(const AudioSessionConfiguration(
       avAudioSessionCategory: AVAudioSessionCategory.playback,
       avAudioSessionCategoryOptions: AVAudioSessionCategoryOptions.duckOthers,
@@ -25,12 +42,6 @@ class AudioRadarService {
     await _tts.setLanguage('vi-VN');
     await _tts.setSpeechRate(0.52);
     await _tts.setVolume(1.0);
-
-    _tts.setCompletionHandler(() async {
-      _isSpeaking = false;
-      await _session?.setActive(false); // Restores Spotify/YouTube volume
-      _processQueue();
-    });
   }
 
   void speakHazard(HazardPoint h) {
@@ -46,16 +57,39 @@ class AudioRadarService {
 
   void enqueue(String text) {
     _queue.add(text);
-    if (!_isSpeaking) _processQueue();
+    if (!_isSpeaking) unawaited(_processQueue());
   }
 
+  /// Reads the queue one sentence at a time. A failed sentence is skipped: by the
+  /// time it could be read again the hazard may be behind the rider.
   Future<void> _processQueue() async {
-    if (_queue.isEmpty) return;
     _isSpeaking = true;
-    final text = _queue.removeFirst();
+    while (_queue.isNotEmpty) {
+      final text = _queue.removeFirst();
+      final sentence = _sentence = Completer<void>();
+      await _setActive(true); // Ducks background music
+      try {
+        await _tts.speak(text).timeout(_speakTimeout);
+        await sentence.future;
+      } on Object {
+        // Go on with the next sentence.
+      }
+      await _setActive(false); // Restores Spotify/YouTube volume
+    }
+    _isSpeaking = false;
+  }
 
-    await _session?.setActive(true); // Ducks background music
-    await _tts.speak(text);
+  void _endSentence() {
+    final sentence = _sentence;
+    if (sentence != null && !sentence.isCompleted) sentence.complete();
+  }
+
+  Future<void> _setActive(bool active) async {
+    try {
+      await _session?.setActive(active);
+    } on Object {
+      // An alert over loud music is better than no alert.
+    }
   }
 
   Future<void> dispose() async {
