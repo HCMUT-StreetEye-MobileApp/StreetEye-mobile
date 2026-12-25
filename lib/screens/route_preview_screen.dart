@@ -303,9 +303,9 @@ class _RoutePreviewScreenState extends State<RoutePreviewScreen> {
   ) {
     final c = widget.controller;
     if (c.isLoadingRoutes) {
-      return const SizedBox(
-        height: 220,
-        child: StateFeedbackView(
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 220),
+        child: const StateFeedbackView(
           icon: Icons.route_rounded,
           title: 'Đang tính lộ trình tối ưu...',
           message:
@@ -316,8 +316,8 @@ class _RoutePreviewScreenState extends State<RoutePreviewScreen> {
     }
 
     if (selected == null) {
-      return SizedBox(
-        height: 240,
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 240),
         child: StateFeedbackView(
           icon: Icons.error_outline_rounded,
           iconColor: StreetEyeColors.quickFlagRed,
@@ -958,15 +958,18 @@ class _HazardSummaryCard extends StatelessWidget {
                 color: entry.key.$1.color,
               ),
               const SizedBox(width: 5),
-              Text(
-                entry.key.$2
-                    ? '${entry.value} ${entry.key.$1.shortChipLabelVi} · chờ xác thực'
-                    : '${entry.value} ${entry.key.$1.shortChipLabelVi}',
-                style: StreetEyeTypography.caption.copyWith(
-                  color: entry.key.$2
-                      ? StreetEyeColors.inkSecondary
-                      : entry.key.$1.color,
-                  fontWeight: FontWeight.w700,
+              Flexible(
+                child: Text(
+                  entry.key.$2
+                      ? '${entry.value} ${entry.key.$1.shortChipLabelVi} · chờ xác thực'
+                      : '${entry.value} ${entry.key.$1.shortChipLabelVi}',
+                  overflow: TextOverflow.ellipsis,
+                  style: StreetEyeTypography.caption.copyWith(
+                    color: entry.key.$2
+                        ? StreetEyeColors.inkSecondary
+                        : entry.key.$1.color,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],

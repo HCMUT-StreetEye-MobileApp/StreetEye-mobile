@@ -24,6 +24,7 @@ import '../services/sensors/trip_sensor_service.dart';
 import '../services/trips/trip_history_store.dart';
 import 'landmark_card_controller.dart';
 import 'location_permission_controller.dart';
+import 'route_progress_tracker.dart';
 
 /// Top-level journey stage inside the "Tìm đường" tab.
 enum P1NavigationPhase {
@@ -146,7 +147,10 @@ class NavigationController extends ChangeNotifier {
   bool _isLoadingRoutes = false;
   bool _isLoadingPreviewSnapshot = false;
   bool _isEnrichingLandmarkPhotos = false;
+  bool _isRerouting = false;
   String? _routeError;
+  String? _rerouteError;
+  int _routeRequestSeq = 0;
 
   bool get isEnrichingLandmarkPhotos => _isEnrichingLandmarkPhotos;
 
@@ -171,6 +175,7 @@ class NavigationController extends ChangeNotifier {
   bool _isTrackingGps = false;
   bool _isOffRoute = false;
   int _currentManeuverIndex = 0;
+  RouteProgressTracker? _progressTracker;
   double? _distanceToNextManeuverMeters;
   ApproachingHazardNotice? _approachingHazard;
   HazardPoint? _recentlyPassedHazard;
@@ -231,7 +236,18 @@ class NavigationController extends ChangeNotifier {
 
   bool get isLoadingRoutes => _isLoadingRoutes;
   bool get isLoadingPreviewSnapshot => _isLoadingPreviewSnapshot;
+  bool get isRerouting => _isRerouting;
   String? get routeError => _routeError;
+  String? get rerouteError => _rerouteError;
+
+  void dismissRerouteError() {
+    if (_rerouteError == null) return;
+    if (_routeError == _rerouteError) {
+      _routeError = null;
+    }
+    _rerouteError = null;
+    _notify();
+  }
 
   bool get isFollowingUser => _isFollowingUser;
   bool get audioEnabled => _audioEnabled;
@@ -622,46 +638,33 @@ class NavigationController extends ChangeNotifier {
     _notify();
   }
 
+  void _resetRouteProgressTracker(PlannedRouteOption route) {
+    _currentManeuverIndex = 0;
+    _progressTracker = RouteProgressTracker(route);
+  }
+
   void _updateTurnProgression(Position pos) {
     final route = selectedRoute;
-    if (route == null || route.maneuvers.isEmpty) return;
+    if (route == null) return;
 
-    // Advance maneuver index when the rider gets within 22m of the current turn.
-    while (_currentManeuverIndex < route.maneuvers.length - 1) {
-      final current = route.maneuvers[_currentManeuverIndex];
-      final dist = GeofenceEngine.haversineMeters(
-        pos.latitude,
-        pos.longitude,
-        current.location.latitude,
-        current.location.longitude,
-      );
-      if (dist <= 22) {
-        _currentManeuverIndex++;
-      } else {
-        break;
+    var tracker = _progressTracker;
+    if (tracker == null ||
+        tracker.routeId != route.id ||
+        tracker.routeRevision != route.routeRevision) {
+      tracker = RouteProgressTracker(route);
+      _progressTracker = tracker;
+    }
+
+    final snap = tracker.update(pos);
+    _currentManeuverIndex = snap.nextManeuverIndex;
+    _distanceToNextManeuverMeters = snap.distanceToNextManeuverMeters;
+    _isOffRoute = snap.isOffRoute;
+    if (!_isOffRoute && _rerouteError != null) {
+      if (_routeError == _rerouteError) {
+        _routeError = null;
       }
+      _rerouteError = null;
     }
-
-    final upcoming = route.maneuvers[_currentManeuverIndex];
-    _distanceToNextManeuverMeters = GeofenceEngine.haversineMeters(
-      pos.latitude,
-      pos.longitude,
-      upcoming.location.latitude,
-      upcoming.location.longitude,
-    );
-
-    // Check rough off-route distance against polyline vertices (> 90m triggers reroute prompt).
-    var minDist = double.infinity;
-    for (final pt in route.geometry) {
-      final d = GeofenceEngine.haversineMeters(
-        pos.latitude,
-        pos.longitude,
-        pt.latitude,
-        pt.longitude,
-      );
-      if (d < minDist) minDist = d;
-    }
-    _isOffRoute = minDist > 90;
   }
 
   void _updateRemainingEstimate(Position pos) {
@@ -801,6 +804,7 @@ class NavigationController extends ChangeNotifier {
 
   /// Plans primary + alternative route and loads hazard & landmark preview from P5/Mock.
   Future<void> selectDestination(DestinationPlace destination) async {
+    final seq = ++_routeRequestSeq;
     _leaveDemoTrip();
     _tappedPlace = null;
     _isResolvingTappedPlace = false;
@@ -809,6 +813,11 @@ class NavigationController extends ChangeNotifier {
     _routeOptions = const [];
     _selectedRouteIndex = 0;
     _previewSnapshots.clear();
+    _enrichedRouteIds.clear();
+    _isLoadingPreviewSnapshot = false;
+    _isEnrichingLandmarkPhotos = false;
+    _isRerouting = false;
+    _rerouteError = null;
     _routeError = null;
     _isLoadingRoutes = true;
     _notify();
@@ -818,6 +827,9 @@ class NavigationController extends ChangeNotifier {
         : _userLocation;
 
     try {
+      if (!env.useMockData && _isSimulatedOffline) {
+        throw Exception('offline');
+      }
       final routes = await routePlanner.planRoutes(
         origin: origin,
         originLabel: _hasRealGpsFix
@@ -828,7 +840,7 @@ class NavigationController extends ChangeNotifier {
         destination: destination,
         dataMode: env.dataMode,
       );
-      if (_disposed) return;
+      if (_disposed || seq != _routeRequestSeq) return;
       if (routes.isEmpty) {
         _routeError = 'Không tìm thấy lộ trình phù hợp tới điểm đến này.';
         _isLoadingRoutes = false;
@@ -840,9 +852,9 @@ class NavigationController extends ChangeNotifier {
       _isLoadingRoutes = false;
       _notify();
 
-      await _loadPreviewSnapshots(routes);
+      await _loadPreviewSnapshots(routes, requestSeq: seq);
     } on Object {
-      if (_disposed) return;
+      if (_disposed || seq != _routeRequestSeq) return;
       _isLoadingRoutes = false;
       _routeError = 'Không tính được lộ trình. Vui lòng kiểm tra mạng và thử lại.';
       _notify();
@@ -853,6 +865,7 @@ class NavigationController extends ChangeNotifier {
   /// GPS nor the routing server.
   Future<void> selectDemoTrip(DemoTrip trip) async {
     if (!canRunDemoTrip) return;
+    final seq = ++_routeRequestSeq;
     _beforeDemo ??= (
       position: _currentPosition,
       latestFix: _latestFix,
@@ -872,8 +885,12 @@ class NavigationController extends ChangeNotifier {
     _routeOptions = [trip.route];
     _selectedRouteIndex = 0;
     _previewSnapshots.clear();
+    _enrichedRouteIds.clear();
+    _isRerouting = false;
+    _rerouteError = null;
+    _routeError = null;
     _isLoadingRoutes = false;
-    await _loadPreviewSnapshots(_routeOptions);
+    await _loadPreviewSnapshots(_routeOptions, requestSeq: seq);
   }
 
   void _leaveDemoTrip() {
@@ -909,12 +926,17 @@ class NavigationController extends ChangeNotifier {
     if (dest != null) await selectDestination(dest);
   }
 
-  Future<void> _loadPreviewSnapshots(List<PlannedRouteOption> routes) async {
+  Future<void> _loadPreviewSnapshots(
+    List<PlannedRouteOption> routes, {
+    required int requestSeq,
+  }) async {
+    if (_disposed || requestSeq != _routeRequestSeq) return;
     _isLoadingPreviewSnapshot = true;
     _routeError = null;
     _notify();
 
     for (final route in routes) {
+      if (_disposed || requestSeq != _routeRequestSeq) return;
       if (_isSimulatedOffline) {
         _previewSnapshots[route.id] = EnrichedSnapshotData(
           hazards: const [],
@@ -948,29 +970,34 @@ class NavigationController extends ChangeNotifier {
           route,
           requestOnlineImages: true,
         );
-        if (_disposed) return;
+        if (_disposed || requestSeq != _routeRequestSeq) return;
         _previewSnapshots[route.id] = data;
       } on Object {
-        if (_disposed) return;
+        if (_disposed || requestSeq != _routeRequestSeq) return;
         _routeError =
             'Không tải được danh sách điểm nguy hiểm từ máy chủ (Render có thể đang khởi động lại). Bạn vẫn có thể thử lại hoặc bắt đầu dẫn đường.';
       }
     }
 
-    if (!_disposed) {
-      _isLoadingPreviewSnapshot = false;
-      _notify();
-    }
+    if (_disposed || requestSeq != _routeRequestSeq) return;
+    _isLoadingPreviewSnapshot = false;
+    _notify();
 
     if (!env.useMockData && routes.isNotEmpty) {
       _enrichedRouteIds.clear();
-      unawaited(_enrichRouteLandmarkPhotos(routes.first));
+      unawaited(
+        _enrichRouteLandmarkPhotos(routes.first, requestSeq: requestSeq),
+      );
     }
   }
 
   final Set<String> _enrichedRouteIds = {};
 
-  Future<void> _enrichRouteLandmarkPhotos(PlannedRouteOption route) async {
+  Future<void> _enrichRouteLandmarkPhotos(
+    PlannedRouteOption route, {
+    required int requestSeq,
+  }) async {
+    if (_disposed || requestSeq != _routeRequestSeq) return;
     if (_enrichedRouteIds.contains(route.id)) return;
     _enrichedRouteIds.add(route.id);
 
@@ -994,7 +1021,7 @@ class NavigationController extends ChangeNotifier {
         );
 
     void mergeCues(List<EnrichedTurnCue> cues) {
-      if (_disposed) return;
+      if (_disposed || requestSeq != _routeRequestSeq) return;
       final current = _previewSnapshots[route.id] ?? baseSnapshot;
       _previewSnapshots[route.id] = EnrichedSnapshotData(
         hazards: current.hazards,
@@ -1018,7 +1045,7 @@ class NavigationController extends ChangeNotifier {
       );
       mergeCues(enrichedCues);
     } finally {
-      if (!_disposed) {
+      if (!_disposed && requestSeq == _routeRequestSeq) {
         _isEnrichingLandmarkPhotos = false;
         _notify();
       }
@@ -1030,7 +1057,12 @@ class NavigationController extends ChangeNotifier {
     _selectedRouteIndex = index;
     _notify();
     if (!env.useMockData) {
-      unawaited(_enrichRouteLandmarkPhotos(_routeOptions[index]));
+      unawaited(
+        _enrichRouteLandmarkPhotos(
+          _routeOptions[index],
+          requestSeq: _routeRequestSeq,
+        ),
+      );
     }
   }
 
@@ -1039,7 +1071,12 @@ class NavigationController extends ChangeNotifier {
     _selectedRouteIndex = _selectedRouteIndex == 0 ? 1 : 0;
     _notify();
     if (!env.useMockData) {
-      unawaited(_enrichRouteLandmarkPhotos(_routeOptions[_selectedRouteIndex]));
+      unawaited(
+        _enrichRouteLandmarkPhotos(
+          _routeOptions[_selectedRouteIndex],
+          requestSeq: _routeRequestSeq,
+        ),
+      );
     }
   }
 
@@ -1079,7 +1116,9 @@ class NavigationController extends ChangeNotifier {
     _phase = P1NavigationPhase.navigating;
     _isFollowingUser = true;
     _isOffRoute = false;
-    _currentManeuverIndex = 0;
+    _isRerouting = false;
+    _rerouteError = null;
+    _resetRouteProgressTracker(route);
     _approachingHazard = null;
     _recentlyPassedHazard = null;
     _remainingDistanceMeters = route.distanceMeters;
@@ -1106,7 +1145,12 @@ class NavigationController extends ChangeNotifier {
     if (!kIsWeb) {
       if (!env.useMockData && !_isSimulatedOffline && route.distanceMeters <= 50000) {
         unawaited(offlineRoutes.startRoute(route.toRouteRequest()));
-        unawaited(_prefetchOnlineLandmarkImages(activeTurnCues));
+        unawaited(
+          _prefetchOnlineLandmarkImages(
+            activeTurnCues,
+            requestSeq: _routeRequestSeq,
+          ),
+        );
       }
       if (demo != null || permissionController.isGranted) {
         final ride = demo == null
@@ -1137,44 +1181,88 @@ class NavigationController extends ChangeNotifier {
 
   /// Recalculates route from current real GPS when rider goes off-route.
   Future<void> rerouteFromCurrentPosition() async {
+    if (_phase != P1NavigationPhase.navigating) return;
     final dest = _selectedDestination;
     if (dest == null) return;
-    _isOffRoute = false;
+    final seq = ++_routeRequestSeq;
+    _isRerouting = true;
+    _rerouteError = null;
+    _routeError = null;
     _notify();
 
-    final routes = await routePlanner.planRoutes(
-      origin: _userLocation,
-      originLabel: 'Vị trí hiện tại của bạn (GPS)',
-      destination: dest,
-      dataMode: env.dataMode,
-    );
-    if (_disposed || routes.isEmpty) return;
-    final firstRoute = routes.first;
-    _routeOptions = routes;
-    _selectedRouteIndex = 0;
-    _currentManeuverIndex = 0;
-    _approachingHazard = null;
-    _recentlyPassedHazard = null;
-    landmarkCardController.reset();
-    _remainingDistanceMeters = firstRoute.distanceMeters;
-    _remainingDurationSeconds = firstRoute.durationSeconds;
-    _distanceToNextManeuverMeters = firstRoute.maneuvers.isNotEmpty
-        ? GeofenceEngine.haversineMeters(
-            _userLocation.latitude,
-            _userLocation.longitude,
-            firstRoute.maneuvers.first.location.latitude,
-            firstRoute.maneuvers.first.location.longitude,
-          )
-        : firstRoute.distanceMeters;
-    if (!kIsWeb && !env.useMockData && !_isSimulatedOffline && firstRoute.distanceMeters <= 50000) {
-      unawaited(offlineRoutes.startRoute(firstRoute.toRouteRequest()));
+    try {
+      if (!env.useMockData && _isSimulatedOffline) {
+        throw Exception('offline');
+      }
+      final routes = await routePlanner.planRoutes(
+        origin: _userLocation,
+        originLabel: 'Vị trí hiện tại của bạn (GPS)',
+        destination: dest,
+        dataMode: env.dataMode,
+      );
+      if (_disposed ||
+          seq != _routeRequestSeq ||
+          _phase != P1NavigationPhase.navigating) {
+        return;
+      }
+      if (routes.isEmpty) {
+        _isRerouting = false;
+        _rerouteError =
+            'Không tính lại được tuyến đường. Giữ nguyên lộ trình hiện tại.';
+        _routeError = _rerouteError;
+        _notify();
+        return;
+      }
+      final firstRoute = routes.first;
+      _isRerouting = false;
+      _isOffRoute = false;
+      _rerouteError = null;
+      _routeError = null;
+      _routeOptions = routes;
+      _selectedRouteIndex = 0;
+      _previewSnapshots.clear();
+      _enrichedRouteIds.clear();
+      _resetRouteProgressTracker(firstRoute);
+      _approachingHazard = null;
+      _recentlyPassedHazard = null;
+      landmarkCardController.reset();
+      _remainingDistanceMeters = firstRoute.distanceMeters;
+      _remainingDurationSeconds = firstRoute.durationSeconds;
+      _distanceToNextManeuverMeters = firstRoute.maneuvers.isNotEmpty
+          ? GeofenceEngine.haversineMeters(
+              _userLocation.latitude,
+              _userLocation.longitude,
+              firstRoute.maneuvers.first.location.latitude,
+              firstRoute.maneuvers.first.location.longitude,
+            )
+          : firstRoute.distanceMeters;
+      if (!kIsWeb &&
+          !env.useMockData &&
+          !_isSimulatedOffline &&
+          firstRoute.distanceMeters <= 50000) {
+        unawaited(offlineRoutes.startRoute(firstRoute.toRouteRequest()));
+      }
+      _notify();
+      await _loadPreviewSnapshots(routes, requestSeq: seq);
+    } on Object {
+      if (_disposed ||
+          seq != _routeRequestSeq ||
+          _phase != P1NavigationPhase.navigating) {
+        return;
+      }
+      _isRerouting = false;
+      _rerouteError =
+          'Không tính lại được tuyến đường. Kiểm tra mạng và thử lại.';
+      _routeError = _rerouteError;
+      _notify();
     }
-    _notify();
-    await _loadPreviewSnapshots(routes);
   }
 
   /// Supplements Mapillary/online images when online without writing to SQLite.
-  Future<void> _prefetchOnlineLandmarkImages(List<EnrichedTurnCue> cues) async {
+  Future<void> _prefetchOnlineLandmarkImages(
+    List<EnrichedTurnCue> cues, {
+    required int requestSeq,
+  }) async {
     final landmarkIds = <String>{
       for (final c in cues)
         if (c.landmarkId != null && c.images.isEmpty) c.landmarkId!,
@@ -1185,7 +1273,7 @@ class NavigationController extends ChangeNotifier {
           landmarkId,
           dataMode: env.dataMode,
         );
-        if (_disposed) return;
+        if (_disposed || requestSeq != _routeRequestSeq) return;
         _onlineLandmarkImagesByCueId.addAll(byCueId);
         _notify();
       } on Object {
@@ -1196,6 +1284,14 @@ class NavigationController extends ChangeNotifier {
 
   /// Ends active navigation cleanly and releases wakelock/GPS/cache.
   Future<void> exitNavigation({bool keepPreview = false}) async {
+    ++_routeRequestSeq;
+    _isRerouting = false;
+    _rerouteError = null;
+    _routeError = null;
+    _isLoadingRoutes = false;
+    _isLoadingPreviewSnapshot = false;
+    _isEnrichingLandmarkPhotos = false;
+    _progressTracker = null;
     landmarkCardController.reset();
     _approachingHazard = null;
     _recentlyPassedHazard = null;
@@ -1251,9 +1347,15 @@ class NavigationController extends ChangeNotifier {
   }
 
   void backToExplore() {
+    ++_routeRequestSeq;
+    _isLoadingRoutes = false;
+    _isLoadingPreviewSnapshot = false;
+    _isEnrichingLandmarkPhotos = false;
+    _isRerouting = false;
     _phase = P1NavigationPhase.explore;
     _leaveDemoTrip();
     _routeError = null;
+    _rerouteError = null;
     _notify();
   }
 
