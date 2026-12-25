@@ -4,7 +4,7 @@ import '../theme/app_text.dart';
 import 'app_icon.dart';
 
 /// A small rounded tag with an optional 14 px icon, used inside cards
-/// ("Đã gửi", "1 lần xóc chờ xem lại").
+/// ("Đã gửi", "1 mục chờ xem lại").
 class AppPill extends StatelessWidget {
   const AppPill({super.key, required this.label, required this.color, required this.background, this.icon});
 

@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+import '../contributions/contribution.dart';
 import '../offline/local_db.dart';
 
 /// Summary of one completed navigation trip stored locally in `trips`.
@@ -44,6 +45,12 @@ class TripRecord {
       };
 }
 
+/// Unreviewed `bump_events` rows of one trip.
+///
+/// [bumps] counts only accelerometer bumps. [toReview] also includes weak-GPS
+/// quick-report drafts, which wait for review but are not bumps.
+typedef TripPendingCounts = ({int bumps, int toReview});
+
 /// Persists completed trip summaries in `LocalDb` for the Trips tab.
 class TripHistoryStore {
   TripHistoryStore({LocalDb? db}) : _db = db ?? LocalDb.instance;
@@ -67,19 +74,35 @@ class TripHistoryStore {
   }
 
   /// Counts unreviewed rows in `bump_events` grouped by `trip_id`.
-  Future<Map<String, int>> pendingBumpCountsByTrip() async {
+  Future<Map<String, TripPendingCounts>> pendingCountsByTrip() async {
     final db = await _db.database;
     final rows = await db.rawQuery(
-      'SELECT trip_id, COUNT(*) AS c FROM bump_events GROUP BY trip_id',
+      'SELECT trip_id, COUNT(*) AS total, '
+      'SUM(CASE WHEN source = ? THEN 1 ELSE 0 END) AS bumps '
+      'FROM bump_events GROUP BY trip_id',
+      [BumpSource.sensor.dbValue],
     );
     return {
       for (final row in rows)
-        row['trip_id'] as String: (row['c'] as int?) ?? 0,
+        row['trip_id'] as String: (
+          bumps: (row['bumps'] as int?) ?? 0,
+          toReview: (row['total'] as int?) ?? 0,
+        ),
     };
   }
 
-  /// Counts total `bump_events` currently attached to [tripId].
+  /// Counts accelerometer bumps attached to [tripId], without quick-report drafts.
   Future<int> bumpCountForTrip(String tripId) async {
+    final db = await _db.database;
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM bump_events WHERE trip_id = ? AND source = ?',
+      [tripId, BumpSource.sensor.dbValue],
+    );
+    return (rows.first['c'] as int?) ?? 0;
+  }
+
+  /// Counts everything in [tripId] that still waits for review: bumps and drafts.
+  Future<int> pendingReviewCountForTrip(String tripId) async {
     final db = await _db.database;
     final rows = await db.rawQuery(
       'SELECT COUNT(*) AS c FROM bump_events WHERE trip_id = ?',
