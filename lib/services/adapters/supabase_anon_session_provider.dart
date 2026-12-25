@@ -85,17 +85,29 @@ abstract interface class SessionTokenStore {
   Future<void> delete();
 }
 
+/// Optional companion store persisting the last signed-in non-anonymous email
+/// so an expired/corrupted email session prompts re-login instead of silently
+/// creating a fresh anonymous account.
+abstract interface class SessionEmailStore {
+  Future<String?> readLastEmail();
+  Future<void> writeLastEmail(String email);
+  Future<void> deleteLastEmail();
+}
+
 /// Default [SessionTokenStore] backed by `flutter_secure_storage`.
-class SecureSessionTokenStore implements SessionTokenStore {
+class SecureSessionTokenStore implements SessionTokenStore, SessionEmailStore {
   SecureSessionTokenStore({
     FlutterSecureStorage? storage,
     this.key = defaultKey,
+    this.emailKey = defaultEmailKey,
   }) : _storage = storage ?? const FlutterSecureStorage();
 
   static const defaultKey = 'streeteye_supabase_refresh_token';
+  static const defaultEmailKey = 'streeteye_supabase_last_email';
 
   final FlutterSecureStorage _storage;
   final String key;
+  final String emailKey;
 
   @override
   Future<String?> read() async {
@@ -120,6 +132,34 @@ class SecureSessionTokenStore implements SessionTokenStore {
   Future<void> delete() async {
     try {
       await _storage.delete(key: key);
+    } on Object {
+      // Best-effort cleanup.
+    }
+  }
+
+  @override
+  Future<String?> readLastEmail() async {
+    try {
+      final value = await _storage.read(key: emailKey);
+      return (value != null && value.isNotEmpty) ? value : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> writeLastEmail(String email) async {
+    try {
+      await _storage.write(key: emailKey, value: email);
+    } on Object {
+      // Best-effort persistence.
+    }
+  }
+
+  @override
+  Future<void> deleteLastEmail() async {
+    try {
+      await _storage.delete(key: emailKey);
     } on Object {
       // Best-effort cleanup.
     }
@@ -174,8 +214,10 @@ class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient
   ApiSession? _session;
   String? _refreshToken;
   String? _email;
+  String? _lastKnownEmail;
   bool _isAnonymous = true;
   bool _tokenLoaded = false;
+  bool _emailLoaded = false;
   Future<ApiSession?>? _inFlight;
 
   @override
@@ -375,6 +417,17 @@ class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient
   }
 
   Future<ApiSession?> _obtainSession() async {
+    final store = _tokenStore;
+    if (!_emailLoaded && store is SessionEmailStore) {
+      final storedEmail = await (store as SessionEmailStore).readLastEmail();
+      _emailLoaded = true;
+      if (storedEmail != null && storedEmail.isNotEmpty) {
+        _lastKnownEmail = storedEmail;
+        _email ??= storedEmail;
+        _isAnonymous = false;
+      }
+    }
+
     if (!_tokenLoaded && _refreshToken == null) {
       final stored = await _tokenStore.read();
       _tokenLoaded = true;
@@ -396,7 +449,19 @@ class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient
         case _RefreshInvalidToken():
           _refreshToken = null;
           await _tokenStore.delete();
+          if (_lastKnownEmail != null || !_isAnonymous) {
+            // Never silently replace a broken email account with an anonymous one.
+            _session = null;
+            _email = _lastKnownEmail ?? _email;
+            _isAnonymous = false;
+            return null;
+          }
       }
+    } else if (_lastKnownEmail != null) {
+      _session = null;
+      _email = _lastKnownEmail;
+      _isAnonymous = false;
+      return null;
     }
     return _signUpAnonymous();
   }
@@ -496,6 +561,14 @@ class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient
     }
     _email = resolvedEmail;
     _isAnonymous = resolvedAnon;
+    if (!resolvedAnon && resolvedEmail != null) {
+      _lastKnownEmail = resolvedEmail;
+      _emailLoaded = true;
+      final store = _tokenStore;
+      if (store is SessionEmailStore) {
+        await (store as SessionEmailStore).writeLastEmail(resolvedEmail);
+      }
+    }
     _session = ApiSession(userId: userId, accessToken: accessToken);
     return _session;
   }
@@ -543,9 +616,15 @@ class SupabaseAnonSessionProvider implements SessionProvider, EmailOtpAuthClient
     _session = null;
     _refreshToken = null;
     _email = null;
+    _lastKnownEmail = null;
     _isAnonymous = true;
     _tokenLoaded = true;
+    _emailLoaded = true;
     await _tokenStore.delete();
+    final store = _tokenStore;
+    if (store is SessionEmailStore) {
+      await (store as SessionEmailStore).deleteLastEmail();
+    }
   }
 }
 

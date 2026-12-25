@@ -62,6 +62,7 @@ P2IntegrationHooks buildReportHooks(
       sessions: sessions,
       emailAuth: emailAuth,
       photoService: photoService,
+      tileUrlTemplate: controller.env.tileUrlTemplate,
     ),
     onHazardTap: (context, hazard) => HazardDetailPanel.show(
       context,
@@ -81,6 +82,7 @@ P2IntegrationHooks buildReportHooks(
               sessions: sessions,
               emailAuth: emailAuth,
               photoService: photoService,
+              tileUrlTemplate: controller.env.tileUrlTemplate,
             ),
     contributionsTabBuilder: tripHistory == null
         ? null
@@ -179,6 +181,7 @@ Future<void> _openQuickReport(
       dataMode: dataMode,
       isOffline: c.isEffectivelyOffline,
       isSessionExpired: c.contributions.waitingForLogin,
+      tripId: c.activeTripId,
     ),
     onSavedDraft: () {
       if (!context.mounted) return;
@@ -286,12 +289,43 @@ Future<void> _votePostPass(
   final label = result == VerificationResult.stillPresent ? 'Vẫn còn' : 'Đã hết';
   switch (item?.status) {
     case OutboxStatus.sent:
-      showAppToast(
-        context,
-        type: AppToastType.success,
-        title: 'Đã ghi nhận · cảm ơn bạn',
-        message: 'Phiếu "$label" đã được gửi.',
+      final receipt = VerificationReceipt.tryParse(
+        item!.result,
+        expectedClientEventId: eventId,
       );
+      if (receipt != null && receipt.isCounted) {
+        showAppToast(
+          context,
+          type: AppToastType.success,
+          title: 'Đã ghi nhận · cảm ơn bạn',
+          message: 'Phiếu "$label" đã được tính.',
+        );
+      } else if (receipt != null && receipt.needsReview) {
+        showAppToast(
+          context,
+          type: AppToastType.info,
+          title: 'Đã nhận phiếu · chờ xem xét',
+          message: receipt.reasonSummaryVi != null
+              ? 'Phiếu "$label" chưa được tính (${receipt.reasonSummaryVi}).'
+              : 'Phiếu "$label" đang chờ xem xét.',
+        );
+      } else if (receipt != null) {
+        showAppToast(
+          context,
+          type: AppToastType.error,
+          title: 'Phiếu không được tính',
+          message: receipt.reasonSummaryVi != null
+              ? 'Lý do: ${receipt.reasonSummaryVi}.'
+              : 'Máy chủ không tính phiếu "$label" này.',
+        );
+      } else {
+        showAppToast(
+          context,
+          type: AppToastType.info,
+          title: 'Đã gửi phiếu',
+          message: 'Chưa đọc được biên nhận chi tiết từ máy chủ.',
+        );
+      }
     case OutboxStatus.rejected:
       showAppToast(
         context,

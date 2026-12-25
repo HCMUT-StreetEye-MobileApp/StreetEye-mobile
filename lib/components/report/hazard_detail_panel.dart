@@ -121,12 +121,43 @@ class _HazardDetailPanelState extends State<HazardDetailPanel> {
 
     switch (item?.status) {
       case OutboxStatus.sent:
-        showAppToast(
-          context,
-          type: AppToastType.success,
-          title: 'Đã ghi nhận phiếu của bạn',
-          message: 'Cảm ơn! Điểm này đã được cập nhật',
+        final receipt = VerificationReceipt.tryParse(
+          item!.result,
+          expectedClientEventId: eventId,
         );
+        if (receipt != null && receipt.isCounted) {
+          showAppToast(
+            context,
+            type: AppToastType.success,
+            title: 'Đã ghi nhận phiếu của bạn',
+            message: 'Cảm ơn! Điểm này đã được cập nhật',
+          );
+        } else if (receipt != null && receipt.needsReview) {
+          showAppToast(
+            context,
+            type: AppToastType.info,
+            title: 'Đã nhận phiếu · chờ xem xét',
+            message: receipt.reasonSummaryVi != null
+                ? 'Phiếu chưa được tính (${receipt.reasonSummaryVi}).'
+                : 'Phiếu đang chờ xem xét.',
+          );
+        } else if (receipt != null) {
+          showAppToast(
+            context,
+            type: AppToastType.error,
+            title: 'Phiếu không được tính',
+            message: receipt.reasonSummaryVi != null
+                ? 'Lý do: ${receipt.reasonSummaryVi}.'
+                : 'Máy chủ không tính phiếu này.',
+          );
+        } else {
+          showAppToast(
+            context,
+            type: AppToastType.info,
+            title: 'Đã gửi phiếu',
+            message: 'Chưa đọc được biên nhận chi tiết từ máy chủ.',
+          );
+        }
       case OutboxStatus.rejected:
         showAppToast(
           context,
@@ -226,7 +257,31 @@ class _HazardDetailPanelState extends State<HazardDetailPanel> {
     switch (item.status) {
       case OutboxStatus.sent:
         if (now.difference(item.createdAt) < const Duration(hours: 24)) {
-          return ('Bạn đã bỏ phiếu cho điểm này hôm nay', null);
+          final receipt = VerificationReceipt.tryParse(
+            item.result,
+            expectedClientEventId: item.id,
+          );
+          if (receipt != null && !receipt.isCounted) {
+            final reason = receipt.reasonSummaryVi;
+            if (receipt.needsReview) {
+              return (
+                reason != null
+                    ? 'Phiếu đang chờ xem xét ($reason)'
+                    : 'Phiếu đang chờ xem xét',
+                null,
+              );
+            }
+            return (
+              null,
+              reason != null
+                  ? 'Phiếu trước không được tính: $reason.'
+                  : 'Phiếu trước không được máy chủ tính.',
+            );
+          }
+          if (receipt != null) {
+            return ('Bạn đã bỏ phiếu cho điểm này hôm nay', null);
+          }
+          return ('Bạn đã gửi phiếu · chưa rõ kết quả tính điểm', null);
         }
         return (null, null);
       case OutboxStatus.queued:

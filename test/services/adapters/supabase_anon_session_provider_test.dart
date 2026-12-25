@@ -4,8 +4,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:streeteye_test/services/adapters/supabase_anon_session_provider.dart';
 
-class _MemoryTokenStore implements SessionTokenStore {
+class _MemoryTokenStore implements SessionTokenStore, SessionEmailStore {
   String? value;
+  String? lastEmail;
   int deleteCount = 0;
   int writeCount = 0;
 
@@ -22,6 +23,19 @@ class _MemoryTokenStore implements SessionTokenStore {
   Future<void> delete() async {
     deleteCount++;
     value = null;
+  }
+
+  @override
+  Future<String?> readLastEmail() async => lastEmail;
+
+  @override
+  Future<void> writeLastEmail(String email) async {
+    lastEmail = email;
+  }
+
+  @override
+  Future<void> deleteLastEmail() async {
+    lastEmail = null;
   }
 }
 
@@ -449,6 +463,45 @@ void main() {
       expect(result, isA<OtpSent>());
       expect(putAttempts, 2);
       expect(store.value, 'rt-fresh');
+    });
+
+    test('invalid refresh token for an email account returns null instead of signing up anonymously',
+        () async {
+      final store = _MemoryTokenStore()
+        ..value = 'rt-expired-email'
+        ..lastEmail = 'rider@hcmut.edu.vn';
+      var signupCalls = 0;
+
+      final client = MockClient((req) async {
+        if (req.url.path == '/auth/v1/token') {
+          return http.Response('{"error":"invalid_grant"}', 400);
+        }
+        if (req.url.path == '/auth/v1/signup') {
+          signupCalls++;
+          return _authResponse(userId: 'new-anon', refreshToken: 'rt-anon');
+        }
+        fail('Unexpected request: ${req.url}');
+      });
+
+      final provider = SupabaseAnonSessionProvider(
+        supabaseUrl: supabaseUrl,
+        anonKey: anonKey,
+        client: client,
+        tokenStore: store,
+      );
+
+      final session = await provider.current();
+      expect(session, isNull);
+      expect(signupCalls, 0);
+      expect(store.value, isNull);
+      expect(store.lastEmail, 'rider@hcmut.edu.vn');
+      expect(provider.currentEmail, 'rider@hcmut.edu.vn');
+      expect(provider.isAnonymous, isFalse);
+
+      // Explicit sign-out clears remembered email so guest browsing can work again.
+      await provider.signOut();
+      expect(store.lastEmail, isNull);
+      expect(provider.isAnonymous, isTrue);
     });
   });
 }

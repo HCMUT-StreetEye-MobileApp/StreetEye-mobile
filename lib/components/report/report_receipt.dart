@@ -67,3 +67,66 @@ class ReportReceipt {
     }
   }
 }
+
+/// Server receipt for a verification (`POST /api/v1/hazards/{id}/verifications`).
+class VerificationReceipt {
+  const VerificationReceipt({
+    required this.clientEventId,
+    required this.eligibility,
+    required this.reasonCodes,
+    required this.eligibleForScore,
+  });
+
+  final String clientEventId;
+  final String eligibility;
+  final List<String> reasonCodes;
+  final bool eligibleForScore;
+
+  /// True only when the server explicitly accepted and counted this vote.
+  bool get isCounted => eligibility == 'eligible' && eligibleForScore;
+
+  bool get needsReview => eligibility == 'needs_review';
+
+  /// Human-readable Vietnamese explanation when a vote is not counted.
+  String? get reasonSummaryVi {
+    if (reasonCodes.isEmpty) {
+      return needsReview ? 'đang chờ xem xét' : null;
+    }
+    return reasonCodes.map(_reasonLabel).join(', ');
+  }
+
+  static String _reasonLabel(String code) => switch (code) {
+        'TOO_FAR' => 'đang ở quá xa điểm này',
+        'STALE_OBSERVATION' => 'thời điểm xác nhận đã quá cũ',
+        'LOW_LOCATION_ACCURACY' => 'sai số GPS quá lớn',
+        'MISSING_ACCURACY' => 'thiếu thông tin sai số GPS',
+        'HAZARD_CLOSED' => 'điểm này đã đóng',
+        'NEEDS_REVIEW' => 'đang chờ xem xét',
+        _ => code,
+      };
+
+  static VerificationReceipt? tryParse(
+    String? body, {
+    required String expectedClientEventId,
+  }) {
+    if (body == null || body.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      if (decoded['accepted'] != true) return null;
+      final clientEventId = decoded['client_event_id'];
+      if (clientEventId != expectedClientEventId) return null;
+      final reasonsRaw = decoded['reason_codes'];
+      return VerificationReceipt(
+        clientEventId: clientEventId as String,
+        eligibility: (decoded['eligibility'] as String?) ?? 'unknown',
+        reasonCodes: reasonsRaw is List
+            ? [for (final r in reasonsRaw) if (r is String) r]
+            : const <String>[],
+        eligibleForScore: decoded['eligible_for_score'] == true,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+}
