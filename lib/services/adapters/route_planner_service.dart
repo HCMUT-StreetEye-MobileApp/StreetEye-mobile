@@ -399,55 +399,47 @@ class OsrmRoutePlannerService implements RoutePlannerService {
       ];
     }
 
-    try {
-      final coords =
-          '${origin.longitude},${origin.latitude};${destination.location.longitude},${destination.location.latitude}';
-      final uri = Uri.parse(osrmBaseUrl)
-          .resolve('/route/v1/driving/$coords')
-          .replace(queryParameters: {
-        'alternatives': 'true',
-        'overview': 'full',
-        'geometries': 'geojson',
-        'steps': 'true',
-      });
+    final coords =
+        '${origin.longitude},${origin.latitude};${destination.location.longitude},${destination.location.latitude}';
+    final uri = Uri.parse(osrmBaseUrl)
+        .resolve('/route/v1/driving/$coords')
+        .replace(queryParameters: {
+      'alternatives': 'true',
+      'overview': 'full',
+      'geometries': 'geojson',
+      'steps': 'true',
+    });
 
-      final response = await _client.get(uri).timeout(timeout);
-      if (response.statusCode != 200) {
-        throw Exception('OSRM HTTP ${response.statusCode}');
-      }
-      final body = jsonDecode(utf8.decode(response.bodyBytes));
-      if (body is! Map || body['routes'] is! List) {
-        throw const FormatException('Unexpected OSRM response');
-      }
-
-      final parsedEntries = <({PlannedRouteOption route, Map<String, double> roadDistances})>[];
-      final rawRoutes = body['routes'] as List;
-      for (var i = 0; i < rawRoutes.length && i < 2; i++) {
-        final r = rawRoutes[i];
-        if (r is! Map) continue;
-        final parsed = _parseOsrmRoute(
-          r,
-          index: i,
-          originLabel: originLabel,
-          destination: destination,
-          dataMode: dataMode,
-        );
-        if (parsed != null) parsedEntries.add(parsed);
-      }
-
-      if (parsedEntries.isNotEmpty) {
-        return _withDistinctViaSummaries(parsedEntries);
-      }
-    } on Object {
-      // Fall back to curated demo routes when offline or OSRM unavailable.
+    final response = await _client.get(uri).timeout(timeout);
+    if (response.statusCode != 200) {
+      throw Exception('OSRM HTTP ${response.statusCode}');
+    }
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    if (body is! Map || body['routes'] is! List) {
+      throw const FormatException('Unexpected OSRM response');
     }
 
-    return StreetEyePilotData.fallbackRoutesFor(
-      destination: destination,
-      originLabel: originLabel,
-      dataMode: dataMode,
-      isOfflineFallback: true,
-    );
+    final parsedEntries =
+        <({PlannedRouteOption route, Map<String, double> roadDistances})>[];
+    final rawRoutes = body['routes'] as List;
+    for (var i = 0; i < rawRoutes.length && i < 2; i++) {
+      final r = rawRoutes[i];
+      if (r is! Map) continue;
+      final parsed = _parseOsrmRoute(
+        r,
+        index: i,
+        originLabel: originLabel,
+        destination: destination,
+        dataMode: dataMode,
+      );
+      if (parsed != null) parsedEntries.add(parsed);
+    }
+
+    if (parsedEntries.isNotEmpty) {
+      return _withDistinctViaSummaries(parsedEntries);
+    }
+
+    return const [];
   }
 
   ({PlannedRouteOption route, Map<String, double> roadDistances})? _parseOsrmRoute(

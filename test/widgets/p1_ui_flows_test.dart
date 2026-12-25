@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:streeteye_test/components/common/permission_rationale_view.dart';
 import 'package:streeteye_test/components/navigation/turn_landmark_card.dart';
 import 'package:streeteye_test/config/streeteye_env.dart';
@@ -386,5 +387,268 @@ void main() {
       expect(find.text('Về giữa'), findsOneWidget);
       expect(tester.getSize(mapFinder), initialSize);
     });
+
+    testWidgets('RoutePreviewScreen shows offline route error without overflow and recovers on Thử lại', (tester) async {
+      final dest = const DestinationPlace(
+        id: 'dest-ben-thanh',
+        name: 'Chợ Bến Thành',
+        address: 'Quận 1, TP.HCM',
+        location: GeoPoint(latitude: 10.7725, longitude: 106.6981),
+        regionKey: 'custom',
+      );
+      final realRoute = PlannedRouteOption(
+        id: 'real-route-bt',
+        routeRevision: 'bt-1',
+        label: 'Tuyến thật',
+        summaryNote: 'Qua Lê Lợi',
+        distanceMeters: 4200,
+        durationSeconds: 12 * 60,
+        originLabel: 'Vị trí của bạn',
+        destination: dest,
+        dataMode: 'demo',
+        geometry: const [
+          GeoPoint(latitude: 10.7642, longitude: 106.6562),
+          GeoPoint(latitude: 10.7725, longitude: 106.6981),
+        ],
+        maneuvers: const [
+          RouteManeuver(
+            maneuverId: 'm1',
+            location: GeoPoint(latitude: 10.7725, longitude: 106.6981),
+            instructionVi: 'Đến Chợ Bến Thành',
+          ),
+        ],
+      );
+
+      var offline = true;
+      final planner = _ToggleablePlanner(
+        onPlan: (_) async {
+          if (offline) throw Exception('no internet');
+          return [realRoute];
+        },
+      );
+
+      final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
+      final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+      final offlineRoutes = RouteSyncService(
+        api: StreetEyeApi(),
+        cache: HazardCacheRepository(db: localDb),
+      );
+      final contributions = ContributionRepository(
+        api: StreetEyeApi(),
+        db: localDb,
+        connectivity: const Stream.empty(),
+        sessions: const NoSessionProvider(),
+      );
+      final bumps = TripSensorService(db: localDb, openSensor: () => const Stream.empty());
+      final permissions = LocationPermissionController();
+      final landmarkCard = LandmarkCardController();
+
+      final controller = NavigationController(
+        env: env,
+        routePlanner: planner,
+        catalogAdapter: MockStreetEyeCatalogAdapter(simulatedDelay: Duration.zero),
+        offlineRoutes: offlineRoutes,
+        geofenceEngine: GeofenceEngine(),
+        locationService: LocationService(),
+        audioService: AudioRadarService(),
+        tripSensors: bumps,
+        contributions: contributions,
+        permissionController: permissions,
+        landmarkCardController: landmarkCard,
+      );
+      addTearDown(() {
+        controller.dispose();
+        landmarkCard.dispose();
+        permissions.dispose();
+        contributions.dispose();
+        offlineRoutes.dispose();
+      });
+
+      await controller.selectDestination(dest);
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: StreetEyeTheme.light(),
+          home: Scaffold(
+            body: RoutePreviewScreen(
+              controller: controller,
+              disableNetworkTiles: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Không tạo được lộ trình'), findsOneWidget);
+      expect(find.text('Thử lại'), findsOneWidget);
+      expect(find.text('Chọn điểm đến khác'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      offline = false;
+      await tester.tap(find.text('Thử lại'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('12 phút'), findsOneWidget);
+      expect(find.text('Bắt đầu'), findsOneWidget);
+    });
+
+    testWidgets('ActiveNavigationScreen shows reroute error banner while keeping active turn and map size', (tester) async {
+      final dest = StreetEyePilotData.presets.first;
+      final activeRoute = PlannedRouteOption(
+        id: 'active-keep',
+        routeRevision: 'keep-1',
+        label: 'Tuyến chính',
+        summaryNote: 'Tô Hiến Thành',
+        distanceMeters: 900,
+        durationSeconds: 180,
+        originLabel: 'A',
+        destination: dest,
+        dataMode: 'demo',
+        geometry: const [
+          GeoPoint(latitude: 10.7700, longitude: 106.6600),
+          GeoPoint(latitude: 10.7760, longitude: 106.6600),
+        ],
+        maneuvers: const [
+          RouteManeuver(
+            maneuverId: 'keep-m1',
+            location: GeoPoint(latitude: 10.7740, longitude: 106.6600),
+            instructionVi: 'Rẽ phải vào Lý Thường Kiệt',
+            roadName: 'Lý Thường Kiệt',
+          ),
+        ],
+      );
+
+      var failReroute = false;
+      final planner = _ToggleablePlanner(
+        onPlan: (_) async {
+          if (failReroute) throw Exception('offline');
+          return [activeRoute];
+        },
+      );
+
+      final env = const StreetEyeEnv(useMockData: true, devSimulationEnabled: true);
+      final localDb = LocalDb(factory: databaseFactoryFfi, path: tempDatabasePath());
+      final offlineRoutes = RouteSyncService(
+        api: StreetEyeApi(),
+        cache: HazardCacheRepository(db: localDb),
+      );
+      final contributions = ContributionRepository(
+        api: StreetEyeApi(),
+        db: localDb,
+        connectivity: const Stream.empty(),
+        sessions: const NoSessionProvider(),
+      );
+      final bumps = TripSensorService(db: localDb, openSensor: () => const Stream.empty());
+      final permissions = LocationPermissionController();
+      final landmarkCard = LandmarkCardController();
+
+      final controller = NavigationController(
+        env: env,
+        routePlanner: planner,
+        catalogAdapter: MockStreetEyeCatalogAdapter(simulatedDelay: Duration.zero),
+        offlineRoutes: offlineRoutes,
+        geofenceEngine: GeofenceEngine(),
+        locationService: LocationService(),
+        audioService: AudioRadarService(),
+        tripSensors: bumps,
+        contributions: contributions,
+        permissionController: permissions,
+        landmarkCardController: landmarkCard,
+      );
+      addTearDown(() {
+        controller.dispose();
+        landmarkCard.dispose();
+        permissions.dispose();
+        contributions.dispose();
+        offlineRoutes.dispose();
+      });
+
+      await controller.selectDestination(dest);
+      await controller.startNavigation(allowWithoutGps: true);
+      controller.devInjectSampleHazardsOnRoute();
+      controller.locationService.onPosition!(
+        Position(
+          latitude: 10.7720,
+          longitude: 106.6615,
+          timestamp: DateTime.now(),
+          accuracy: 5,
+          altitude: 0,
+          altitudeAccuracy: 0,
+          heading: 0,
+          headingAccuracy: 5,
+          speed: 5,
+          speedAccuracy: 0.5,
+        ),
+      );
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: StreetEyeTheme.light(),
+          home: Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: ActiveNavigationScreen(
+              controller: controller,
+              disableNetworkTiles: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mapFinder = find.byKey(const ValueKey('active-nav-map'));
+      final initialSize = tester.getSize(mapFinder);
+      expect(find.text('Bạn đang lệch khỏi tuyến đường'), findsOneWidget);
+
+      failReroute = true;
+      await tester.tap(find.text('Tính lại'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Không tính lại được tuyến đường. Kiểm tra mạng và thử lại.'),
+        findsOneWidget,
+      );
+      expect(find.text('Thử lại'), findsOneWidget);
+      expect(find.text('Rẽ phải vào Lý Thường Kiệt'), findsOneWidget);
+      expect(controller.activeHazards, hasLength(3));
+      expect(tester.getSize(mapFinder), initialSize);
+    });
   });
+}
+
+class _ToggleablePlanner implements RoutePlannerService {
+  _ToggleablePlanner({required this.onPlan});
+
+  final Future<List<PlannedRouteOption>> Function(DestinationPlace destination)
+      onPlan;
+
+  @override
+  List<DestinationPlace> get pilotPresets => StreetEyePilotData.presets;
+
+  @override
+  Future<List<DestinationPlace>> searchDestinations(String query) async =>
+      pilotPresets;
+
+  @override
+  Future<DestinationPlace> reverseGeocode(GeoPoint point) async =>
+      pilotPresets.first;
+
+  @override
+  Future<List<PlannedRouteOption>> planRoutes({
+    required GeoPoint origin,
+    required String originLabel,
+    required DestinationPlace destination,
+    required String dataMode,
+  }) =>
+      onPlan(destination);
+
+  @override
+  void close() {}
 }

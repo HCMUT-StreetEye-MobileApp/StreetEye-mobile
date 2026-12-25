@@ -220,12 +220,78 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
                                   ),
                                 ),
                                 TextButton(
-                                  onPressed: c.rerouteFromCurrentPosition,
+                                  onPressed: c.isRerouting
+                                      ? null
+                                      : c.rerouteFromCurrentPosition,
                                   style: TextButton.styleFrom(
                                     foregroundColor:
                                         StreetEyeColors.surfaceWhite,
                                   ),
-                                  child: const Text('Tính lại'),
+                                  child: Text(
+                                    c.isRerouting ? 'Đang tính...' : 'Tính lại',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: StreetEyeSpacing.sm),
+                        ],
+                        if (c.rerouteError != null) ...[
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                            decoration: BoxDecoration(
+                              color: StreetEyeColors.quickFlagRedSoft,
+                              borderRadius: StreetEyeRadii.control,
+                              boxShadow: StreetEyeShadows.floatingCard,
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.error_outline_rounded,
+                                  color: StreetEyeColors.quickFlagRedPressed,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: StreetEyeSpacing.sm),
+                                Expanded(
+                                  child: Text(
+                                    c.rerouteError!,
+                                    style: const TextStyle(
+                                      color:
+                                          StreetEyeColors.quickFlagRedPressed,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: c.isRerouting
+                                      ? null
+                                      : c.rerouteFromCurrentPosition,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor:
+                                        StreetEyeColors.quickFlagRedPressed,
+                                    minimumSize: const Size(
+                                      StreetEyeSpacing.minTouchTarget,
+                                      StreetEyeSpacing.minTouchTarget,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                  ),
+                                  child: const Text('Thử lại'),
+                                ),
+                                IconButton(
+                                  onPressed: c.dismissRerouteError,
+                                  tooltip: 'Đóng thông báo lỗi',
+                                  constraints: const BoxConstraints(
+                                    minWidth: StreetEyeSpacing.minTouchTarget,
+                                    minHeight: StreetEyeSpacing.minTouchTarget,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                    color: StreetEyeColors.quickFlagRedPressed,
+                                  ),
                                 ),
                               ],
                             ),
