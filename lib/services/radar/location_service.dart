@@ -114,6 +114,7 @@ class LocationService {
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'StreetEye đang dẫn đường',
           notificationText: 'Đang theo dõi GPS và cảnh báo nguy hiểm',
+          notificationIcon: AndroidResource(name: 'ic_notification', defType: 'drawable'),
           enableWakeLock: true,
         ),
       );
