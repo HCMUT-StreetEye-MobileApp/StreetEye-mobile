@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import '../monitoring/app_monitor.dart';
 import 'radar_models.dart';
 
 class AudioRadarService {
@@ -39,6 +40,7 @@ class AudioRadarService {
       'flood' => 'đoạn đường ngập nước',
       _ => 'điểm nguy hiểm',
     };
+    AppMonitor.ttsAlertTriggered(h.type);
     enqueue('Chú ý, phía trước có $label.');
   }
 
