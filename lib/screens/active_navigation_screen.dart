@@ -121,7 +121,11 @@ class _ActiveNavigationScreenState extends State<ActiveNavigationScreen> {
         final route = c.selectedRoute;
         final routeStatus = c.effectiveRouteDataStatus;
         final isExpired = routeStatus == RouteDataStatus.expired;
-        final hasSavedDraft = c.contributions.pendingBumps.any((b) => b.isManualDraft);
+        final activeTripId = c.activeTripId;
+        final hasSavedDraft = activeTripId != null &&
+            c.contributions.pendingBumps.any(
+              (b) => b.isManualDraft && b.tripId == activeTripId,
+            );
         final etaMinutes =
             (c.remainingDurationSeconds / 60).ceil().clamp(1, 999);
         final mediaBottom = MediaQuery.paddingOf(context).bottom;

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import '../components/report/report_receipt.dart';
+import '../config/streeteye_env.dart';
 import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/auth/api_session.dart';
 import '../services/contributions/contribution.dart';
@@ -38,13 +39,15 @@ class PostRideReviewScreen extends StatefulWidget {
     this.isOnlineOverride,
     this.onBack,
     this.onDone,
+    this.onBackToMap,
+    this.tileUrlTemplate = StreetEyeEnv.defaultTileUrlTemplate,
+    this.disableNetworkTiles = false,
     this.now,
   });
 
   final ContributionRepository contributions;
 
   /// Optional trip filter when opened from a specific trip card.
-  /// Weak-GPS manual drafts are still shown so they are never lost.
   final String? tripId;
   final StreetEyeApi? api;
   final SessionProvider? sessions;
@@ -54,6 +57,9 @@ class PostRideReviewScreen extends StatefulWidget {
   final bool? isOnlineOverride;
   final VoidCallback? onBack;
   final VoidCallback? onDone;
+  final VoidCallback? onBackToMap;
+  final String tileUrlTemplate;
+  final bool disableNetworkTiles;
   final DateTime Function()? now;
 
   @override
@@ -119,7 +125,7 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
   Future<void> _loadTripBumps() async {
     final tripId = widget.tripId;
     if (tripId == null) return;
-    final scoped = await _repo.bumpsForTrip(tripId, includeManualDrafts: true);
+    final scoped = await _repo.bumpsForTrip(tripId);
     if (!mounted) return;
     setState(() {
       _tripBumpIds
@@ -533,6 +539,9 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
                         emailAuth: widget.emailAuth,
                         initialHazardType: selected,
                         isOnlineOverride: widget.isOnlineOverride,
+                        onBackToMap: widget.onBackToMap,
+                        tileUrlTemplate: widget.tileUrlTemplate,
+                        disableNetworkTiles: widget.disableNetworkTiles,
                       ),
               icon: const AppIcon(AppIcons.locate, size: 16, color: AppColors.brandPrimary),
               label: Text(
@@ -577,7 +586,7 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
       ..._handled.values,
       for (final b in _repo.pendingBumps)
         if (!_handled.containsKey(b.id) &&
-            (!filterByTrip || _tripBumpIds.contains(b.id) || b.isManualDraft))
+            (!filterByTrip || _tripBumpIds.contains(b.id)))
           (b, BumpCardState.pending),
     ];
     rows.sort((a, b) => a.$1.observedAt.compareTo(b.$1.observedAt));

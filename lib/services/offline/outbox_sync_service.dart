@@ -326,4 +326,5 @@ BumpCandidate bumpFromRow(Map<String, Object?> row) => BumpCandidate(
       speedKmh: row['speed_kmh'] as double?,
       peakG: row['peak_g'] as double,
       source: BumpSource.fromDb(row['source'] as String?),
+      tripId: row['trip_id'] as String?,
     );

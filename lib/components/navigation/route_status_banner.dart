@@ -40,14 +40,6 @@ class RouteStatusBanner extends StatelessWidget {
         actionLabel: onRetryRefresh != null ? 'Tải lại' : null,
         onAction: onRetryRefresh,
       ));
-    } else if (routeDataStatus == RouteDataStatus.expired && hasSavedDraft) {
-      items.add(const _BannerPill(
-        icon: Icons.schedule_rounded,
-        bgColor: StreetEyeColors.primaryBlueSoft,
-        inkColor: StreetEyeColors.primaryBlue,
-        title: 'Đã lưu trên máy · Chưa gửi',
-        text: 'Kết thúc chuyến đi để xem lại và xác nhận vị trí.',
-      ));
     } else {
       if (routeDataStatus == RouteDataStatus.expired) {
         items.add(_BannerPill(
@@ -77,6 +69,16 @@ class RouteStatusBanner extends StatelessWidget {
           text: 'Tín hiệu GPS yếu · đang chờ định vị chính xác hơn',
         ));
       }
+    }
+
+    if (hasSavedDraft) {
+      items.add(const _BannerPill(
+        icon: Icons.schedule_rounded,
+        bgColor: StreetEyeColors.primaryBlueSoft,
+        inkColor: StreetEyeColors.primaryBlue,
+        title: 'Đã lưu trên máy · Chưa gửi',
+        text: 'Kết thúc chuyến đi để xem lại và xác nhận vị trí.',
+      ));
     }
 
     if (isRefreshing) {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/auth/api_session.dart';
+import '../config/streeteye_env.dart';
 import '../services/contributions/contribution_repository.dart';
 import '../services/offline/streeteye_api.dart';
 import '../services/photos/photo_upload_service.dart';
@@ -28,6 +29,7 @@ class TripsScreen extends StatefulWidget {
     this.sessions,
     this.emailAuth,
     this.photoService,
+    this.tileUrlTemplate = StreetEyeEnv.defaultTileUrlTemplate,
     this.now,
   });
 
@@ -38,6 +40,7 @@ class TripsScreen extends StatefulWidget {
   final SessionProvider? sessions;
   final EmailOtpAuthClient? emailAuth;
   final PhotoUploadService? photoService;
+  final String tileUrlTemplate;
   final DateTime Function()? now;
 
   @override
@@ -81,8 +84,15 @@ class _TripsScreenState extends State<TripsScreen> {
           sessions: widget.sessions,
           emailAuth: widget.emailAuth,
           photoService: widget.photoService,
+          tileUrlTemplate: widget.tileUrlTemplate,
           onBack: () => Navigator.of(routeCtx).pop(),
           onDone: () => Navigator.of(routeCtx).pop(),
+          onBackToMap: widget.onStartTrip == null
+              ? null
+              : () {
+                  Navigator.of(context).popUntil((r) => r.isFirst);
+                  widget.onStartTrip!();
+                },
         ),
       ),
     );
@@ -102,8 +112,15 @@ class _TripsScreenState extends State<TripsScreen> {
           sessions: widget.sessions,
           emailAuth: widget.emailAuth,
           photoService: widget.photoService,
+          tileUrlTemplate: widget.tileUrlTemplate,
           onBack: () => Navigator.of(routeCtx).pop(),
           onDone: () => Navigator.of(routeCtx).pop(),
+          onBackToMap: widget.onStartTrip == null
+              ? null
+              : () {
+                  Navigator.of(context).popUntil((r) => r.isFirst);
+                  widget.onStartTrip!();
+                },
         ),
       ),
     );
