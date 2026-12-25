@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
+import '../../services/monitoring/app_monitor.dart';
 import 'report_receipt.dart';
 
 /// Phases of the quick-report sheet, from choosing a hazard to the send result.
@@ -89,6 +90,7 @@ class QuickReportController extends ChangeNotifier {
         capturedAt = (now ?? DateTime.now)().toUtc(),
         capturedFix = fix {
     _repository.addListener(_syncOutbox);
+    AppMonitor.quickReportStarted(weakGps: isWeakGps);
     if (isWeakGps) {
       _phase = QuickReportPhase.weakGps;
     } else {
@@ -169,6 +171,7 @@ class QuickReportController extends ChangeNotifier {
     _resolved = true;
     _cancelTimers();
     _phase = QuickReportPhase.cancelled;
+    AppMonitor.quickReportCancelled();
     _changed();
   }
 
@@ -198,6 +201,7 @@ class QuickReportController extends ChangeNotifier {
       tripId: tripId ?? ContributionRepository.manualTripId,
     );
     _phase = QuickReportPhase.savedDraft;
+    AppMonitor.quickReportCompleted('draft');
     _changed();
   }
 
@@ -229,6 +233,7 @@ class QuickReportController extends ChangeNotifier {
       hazardType: hazardType,
     );
     await _repository.enqueue(item);
+    AppMonitor.quickReportCompleted(fromTimeout ? 'timeout' : 'chosen');
     _syncOutbox();
   }
 
@@ -278,6 +283,8 @@ class QuickReportController extends ChangeNotifier {
 
   @override
   void dispose() {
+    // The phone's Back button closes the sheet without calling [cancel].
+    if (!_resolved) AppMonitor.quickReportCancelled();
     _disposed = true;
     _cancelTimers();
     _repository.removeListener(_syncOutbox);

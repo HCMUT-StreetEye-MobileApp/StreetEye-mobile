@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sentry_flutter/sentry_flutter.dart' show SentryNavigatorObserver;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'components/report/report_hooks.dart';
 import 'config/streeteye_env.dart';
@@ -14,6 +15,7 @@ import 'services/adapters/supabase_anon_session_provider.dart';
 import 'services/auth/api_session.dart';
 import 'services/auth/google_token_source.dart';
 import 'services/contributions/contribution_repository.dart';
+import 'services/monitoring/app_monitor.dart';
 import 'services/offline/hazard_cache_repository.dart';
 import 'services/offline/local_db.dart';
 import 'services/offline/route_sync_service.dart';
@@ -33,7 +35,10 @@ import 'theme/streeteye_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final preferences = await AppPreferences.load();
-  runApp(StreetEyeApp(preferences: preferences));
+  await AppMonitor.run(
+    StreetEyeEnv.sentryDsn,
+    () => runApp(StreetEyeApp(preferences: preferences)),
+  );
 }
 
 class StreetEyeApp extends StatefulWidget {
@@ -74,14 +79,24 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
   late final NavigationController _navigationController;
   late final P2IntegrationHooks _reportHooks;
 
+  // Render's free plan needs around 20 seconds to wake up.
+  static const _apiTimeout = Duration(seconds: 60);
+  static const _catalogTimeout = Duration(seconds: 30);
+
+  StreetEyeApi _monitoredApi() => StreetEyeApi(
+        baseUrl: _env.apiBaseUrl,
+        timeout: _apiTimeout,
+        client: MonitoredClient(timeout: _apiTimeout),
+      );
+
   @override
   void initState() {
     super.initState();
     _env = widget.env ?? StreetEyeEnv.fromEnvironment();
 
-    final apiForRoutes = StreetEyeApi(baseUrl: _env.apiBaseUrl);
-    final apiForContributions = StreetEyeApi(baseUrl: _env.apiBaseUrl);
-    _reportApi = StreetEyeApi(baseUrl: _env.apiBaseUrl);
+    final apiForRoutes = _monitoredApi();
+    final apiForContributions = _monitoredApi();
+    _reportApi = _monitoredApi();
 
     // One SQLite file for the route cache, bumps, trips, photos, and outbox.
     final localDb = LocalDb.instance;
@@ -130,7 +145,11 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
     // Switch between Mock Repository and live P5 API via STREETEYE_USE_MOCK_DATA.
     final StreetEyeCatalogAdapter catalogAdapter = _env.useMockData
         ? MockStreetEyeCatalogAdapter()
-        : LiveStreetEyeCatalogAdapter(baseUrl: _env.apiBaseUrl);
+        : LiveStreetEyeCatalogAdapter(
+            baseUrl: _env.apiBaseUrl,
+            timeout: _catalogTimeout,
+            client: MonitoredClient(timeout: _catalogTimeout),
+          );
 
     final RoutePlannerService routePlanner = OsrmRoutePlannerService(
       osrmBaseUrl: _env.osrmBaseUrl,
@@ -190,6 +209,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
       title: 'StreetEye',
       debugShowCheckedModeBanner: false,
       theme: StreetEyeTheme.light(),
+      navigatorObservers: [SentryNavigatorObserver()],
       home: WelcomeGate(
         preferences: widget.preferences,
         child: LocationGate(

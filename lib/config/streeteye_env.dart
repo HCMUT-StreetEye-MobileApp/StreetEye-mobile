@@ -73,6 +73,12 @@ class StreetEyeEnv {
     defaultValue: '',
   );
 
+  /// Sentry project DSN (public, not a secret). Without it nothing is monitored.
+  static const String sentryDsn = String.fromEnvironment(
+    'STREETEYE_SENTRY_DSN',
+    defaultValue: '',
+  );
+
   final String apiBaseUrl;
   final String dataMode;
   final bool useMockData;

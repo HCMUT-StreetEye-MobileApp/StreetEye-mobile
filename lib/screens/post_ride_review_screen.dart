@@ -8,6 +8,7 @@ import '../services/adapters/supabase_anon_session_provider.dart';
 import '../services/auth/api_session.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
+import '../services/monitoring/app_monitor.dart';
 import '../services/offline/streeteye_api.dart';
 import '../services/photos/photo_upload_service.dart';
 import '../ui/theme/app_colors.dart';
@@ -207,6 +208,7 @@ class _PostRideReviewScreenState extends State<PostRideReviewScreen> {
     setState(() => _busyIds.add(bump.id));
     try {
       await action();
+      AppMonitor.tripReviewDecided(confirmed: outcome == BumpCardState.sent);
       if (!mounted) return;
       setState(() => _handled[bump.id] = (bump, outcome));
     } finally {

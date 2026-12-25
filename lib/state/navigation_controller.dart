@@ -13,6 +13,7 @@ import '../services/adapters/streeteye_catalog_adapter.dart';
 import '../services/contributions/contribution.dart';
 import '../services/contributions/contribution_repository.dart';
 import '../services/demo/demo_trip.dart';
+import '../services/monitoring/app_monitor.dart';
 import '../services/offline/route_sync_service.dart';
 import '../services/preferences/app_preferences.dart';
 import '../services/radar/audio_radar_service.dart';
@@ -486,6 +487,7 @@ class NavigationController extends ChangeNotifier {
     locationService.onGpsWeakState = (weak) {
       if (_isGpsWeak == weak) return;
       _isGpsWeak = weak;
+      if (weak) AppMonitor.gpsSignalWeak();
       _notify();
     };
     locationService.onRawFix = _rememberFix;
