@@ -592,13 +592,13 @@ class NavigationController extends ChangeNotifier {
       onPassedTurn: (maneuverId) {
         landmarkCardController.onPassedTurn(maneuverId);
       },
+      onPassedHazard: (hazard) {
+        _recentlyPassedHazard = hazard;
+      },
     );
 
     for (final h in alerts) {
-      if (_hazardAlertsEnabled) {
-        if (_audioEnabled && !kIsWeb) audioService.speakHazard(h);
-        _recentlyPassedHazard = h;
-      }
+      if (_audioEnabled && !kIsWeb) audioService.speakHazard(h);
     }
 
     final activeCue = landmarkCardController.state.activeCue;
@@ -1094,6 +1094,7 @@ class NavigationController extends ChangeNotifier {
           )
         : null;
     landmarkCardController.reset();
+    geofenceEngine.reset();
     _tripStartedAt = DateTime.now().toUtc();
     _tripDistanceMeters = 0;
     _lastTripPos = null;
